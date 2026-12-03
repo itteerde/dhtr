@@ -1,3 +1,16 @@
+/**
+ * Pirate Prize Shares – Foundry VTT v14 macro (Daggerheart)
+ *
+ * Changes vs. the first version:
+ *  - Payouts are computed per head in integer half-shares, so what is shown,
+ *    reported and deducted is always exactly the sum of what each head gets.
+ *  - Deduct re-reads the LIVE treasury at click time (no stale numbers).
+ *  - Treasury display refreshes when the party actor changes (updateActor hook).
+ *  - Non-owners cannot deduct or save (buttons disabled).
+ *  - Unknown share values get their own "Custom" option instead of being overwritten.
+ *  - ChatMessage uses `author` instead of the removed `user` key.
+ */
+
 const CONFIG = {
     partyActorId: "DOl49XRf3tImaEW9",
     flagScope: "world",
@@ -67,6 +80,35 @@ function formatCoins(totalCoins) {
     return formatGold(coinsToGold(totalCoins));
 }
 
+// --- Payout math ---------------------------------------------------------
+// Works in half-shares (1.5 -> 3) so everything stays an integer.
+// Each head gets floor(payout * ownHalfShares / totalHalfShares); the amount
+// actually paid is the sum of those per-head amounts, and whatever cannot be
+// divided stays in the treasury.
+
+function computePayout(crew, payoutCoins) {
+    const active = crew.filter((m) => m.active && Number(m.count) > 0);
+    const half = (m) => Math.round(Number(m.shares) * 2);
+    const totalHalf = active.reduce((sum, m) => sum + half(m) * Number(m.count), 0);
+
+    if (totalHalf <= 0) {
+        return { perHead: new Map(), paid: 0, remainder: payoutCoins, totalShares: 0, oneShareCoins: 0 };
+    }
+
+    const perHead = new Map(
+        active.map((m) => [m, Math.floor((payoutCoins * half(m)) / totalHalf)])
+    );
+    const paid = active.reduce((sum, m) => sum + perHead.get(m) * Number(m.count), 0);
+
+    return {
+        perHead,
+        paid,
+        remainder: payoutCoins - paid,
+        totalShares: totalHalf / 2,
+        oneShareCoins: Math.floor((payoutCoins * 2) / totalHalf) // informational only
+    };
+}
+
 // --- Main Execution ---
 
 (async () => {
@@ -78,28 +120,52 @@ function formatCoins(totalCoins) {
         return;
     }
 
-    if (!party.isOwner && !game.user.isGM) {
-        ui.notifications.warn("You need Owner permissions on the Party Actor to manage dividends and flags.");
+    const canEdit = party.isOwner || game.user.isGM;
+    if (!canEdit) {
+        ui.notifications.warn("You need Owner permissions on the Party Actor to deduct dividends or save the roster. You can still preview payouts.");
     }
 
     let crew = foundry.utils.deepClone(party.getFlag(CONFIG.flagScope, CONFIG.flagKey));
     if (!Array.isArray(crew) || crew.length === 0) {
         crew = foundry.utils.deepClone(CONFIG.defaultCrew);
-        if (party.isOwner || game.user.isGM) {
+        if (canEdit) {
             await party.setFlag(CONFIG.flagScope, CONFIG.flagKey, crew);
         }
     }
+    // Normalise loaded data
+    crew.forEach((m) => {
+        m.shares = Number(m.shares) || 0;
+        m.count = Math.max(0, parseInt(m.count) || 0);
+        m.active = !!m.active;
+        m.name = String(m.name ?? "");
+    });
 
     let payoutCoins = 0;
-    let lastCalc = {};
+
+    /** Fresh calculation from the LIVE treasury and the current roster. */
+    const snapshot = () => {
+        const treasuryCoins = goldToCoins(party.system?.gold);
+        const calc = computePayout(crew, payoutCoins);
+        return {
+            ...calc,
+            payoutCoins,
+            treasuryCoins,
+            remainingTreasuryCoins: treasuryCoins - calc.paid
+        };
+    };
 
     const renderRosterRows = () => {
         return crew
             .map((member, idx) => {
-                const optionsHtml = STATION_OPTIONS.map(
-                    (opt) =>
-                        `<option value="${opt.shares}" ${Number(member.shares) === opt.shares ? "selected" : ""}>${opt.label}</option>`
-                ).join("");
+                const known = STATION_OPTIONS.some((opt) => opt.shares === Number(member.shares));
+                const optionsHtml =
+                    STATION_OPTIONS.map(
+                        (opt) =>
+                            `<option value="${opt.shares}" ${Number(member.shares) === opt.shares ? "selected" : ""}>${opt.label}</option>`
+                    ).join("") +
+                    (known
+                        ? ""
+                        : `<option value="${member.shares}" selected>Custom (${member.shares})</option>`);
 
                 return `
         <tr data-index="${idx}" style="border-bottom: 1px solid rgba(122,121,113,0.3);">
@@ -142,10 +208,10 @@ function formatCoins(totalCoins) {
 
     const content = `
   <div style="font-size:12.5px; display:flex; flex-direction:column; gap:6px; height:100%;">
-    
+
     <!-- Compact Top Bar: Row 1 (Treasury + Payout Inputs) & Row 2 (Percentage Strip) -->
     <div style="background:rgba(0,0,0,0.12); border:1px solid var(--color-border-light-primary, #7a7971); border-radius:4px; padding:6px 8px; flex-shrink:0;">
-      
+
       <!-- Row 1 -->
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
         <div style="display:flex; flex-direction:column; line-height:1.2; min-width:140px;">
@@ -227,7 +293,7 @@ function formatCoins(totalCoins) {
     <div style="background:rgba(0,0,0,0.12); border:1px solid var(--color-border-light-primary, #7a7971); border-radius:4px; padding:6px 8px; flex-shrink:0;">
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:2px 12px; font-size:12px;">
         <div><strong>Active Shares:</strong> <span id="prev-total-shares">0</span></div>
-        <div><strong>1 Share:</strong> <span id="prev-one-share">0 Coins</span></div>
+        <div><strong>1 Share ≈</strong> <span id="prev-one-share">0 Coins</span></div>
         <div><strong>Total Paid:</strong> <span id="prev-total-paid">0 Coins</span></div>
         <div><strong>Remaining:</strong> <span id="prev-remaining-treasury"></span></div>
       </div>
@@ -258,76 +324,58 @@ function formatCoins(totalCoins) {
     }
 
     function updateCalculations(root) {
+        if (!root) return;
         const currentGold = party.system?.gold ?? { chests: 0, bags: 0, handfuls: 0, coins: 0 };
-        const treasuryCoins = goldToCoins(currentGold);
+        const snap = snapshot();
 
         const treasuryEl = root.querySelector("#dh-treasury-display");
         const treasuryTiersEl = root.querySelector("#dh-treasury-tiers");
         if (treasuryEl) {
-            treasuryEl.textContent = `${treasuryCoins.toLocaleString()} Coins`;
+            treasuryEl.textContent = `${snap.treasuryCoins.toLocaleString()} Coins`;
             treasuryEl.title = formatGold(currentGold);
         }
-        if (treasuryTiersEl) {
-            treasuryTiersEl.textContent = formatGoldShort(currentGold);
-        }
-
-        let totalShares = 0;
-        crew.forEach((m) => {
-            if (m.active && m.count > 0) {
-                totalShares += Number(m.shares) * Number(m.count);
-            }
-        });
-
-        const oneShareCoins = totalShares > 0 ? Math.floor(payoutCoins / totalShares) : 0;
-        const totalDistributedCoins = Math.round(oneShareCoins * totalShares);
-        const undistributedRemainder = payoutCoins - totalDistributedCoins;
-        const remainingTreasuryCoins = treasuryCoins - totalDistributedCoins;
+        if (treasuryTiersEl) treasuryTiersEl.textContent = formatGoldShort(currentGold);
 
         root.querySelectorAll("#dh-crew-tbody tr").forEach((row) => {
-            const idx = Number(row.dataset.index);
-            const m = crew[idx];
+            const m = crew[Number(row.dataset.index)];
+            if (!m) return;
             const rowShares = m.active ? Number(m.shares) * Number(m.count) : 0;
-            const individualCoins = m.active && m.count > 0 ? Math.floor(oneShareCoins * Number(m.shares)) : 0;
-
+            const each = snap.perHead.get(m);
             row.querySelector(".crew-row-shares").textContent = rowShares;
             row.querySelector(".crew-row-payout").textContent =
-                m.active && m.count > 0 ? `${formatCoins(individualCoins)} (${individualCoins}c)` : "—";
+                each !== undefined ? `${formatCoins(each)} (${each}c)` : "—";
         });
 
-        root.querySelector("#prev-total-shares").textContent = totalShares;
-        root.querySelector("#prev-one-share").textContent = `${formatCoins(oneShareCoins)} (${oneShareCoins}c)`;
-        root.querySelector("#prev-total-paid").textContent = `${formatCoins(totalDistributedCoins)} (${totalDistributedCoins.toLocaleString()}c)`;
+        root.querySelector("#prev-total-shares").textContent = snap.totalShares;
+        root.querySelector("#prev-one-share").textContent = `${formatCoins(snap.oneShareCoins)} (${snap.oneShareCoins}c)`;
+        root.querySelector("#prev-total-paid").textContent = `${formatCoins(snap.paid)} (${snap.paid.toLocaleString()}c)`;
         root.querySelector("#prev-remainder").textContent =
-            undistributedRemainder > 0 ? `Note: ${undistributedRemainder}c indivisible remainder stays in treasury.` : "";
+            snap.remainder > 0 && snap.paid > 0
+                ? `Note: ${snap.remainder}c cannot be divided evenly and stays in the treasury.`
+                : "";
 
         const remainingEl = root.querySelector("#prev-remaining-treasury");
         const statusEl = root.querySelector("#prev-status-msg");
         const deductBtn = root.querySelector("#dh-btn-deduct");
 
-        if (remainingTreasuryCoins < 0) {
+        if (snap.remainingTreasuryCoins < 0) {
             remainingEl.innerHTML = `<span style="color:#ef5350; font-weight:bold;">Insufficient Funds!</span>`;
-            statusEl.innerHTML = `<span style="color:#ef5350; font-weight:bold;">Payout exceeds treasury by ${formatCoins(Math.abs(remainingTreasuryCoins))}.</span>`;
+            statusEl.innerHTML = `<span style="color:#ef5350; font-weight:bold;">Payout exceeds treasury by ${formatCoins(Math.abs(snap.remainingTreasuryCoins))}.</span>`;
             deductBtn.disabled = true;
-        } else if (totalDistributedCoins <= 0) {
-            remainingEl.textContent = `${treasuryCoins.toLocaleString()}c`;
+        } else if (snap.paid <= 0) {
+            remainingEl.textContent = `${snap.treasuryCoins.toLocaleString()}c`;
             statusEl.innerHTML = `<span style="opacity:0.8;">Select a payout amount large enough to award at least 1 coin per share.</span>`;
             deductBtn.disabled = true;
         } else {
-            remainingEl.innerHTML = `<span style="color:#66bb6a; font-weight:bold;">${formatCoins(remainingTreasuryCoins)} (${remainingTreasuryCoins.toLocaleString()}c)</span>`;
+            remainingEl.innerHTML = `<span style="color:#66bb6a; font-weight:bold;">${formatCoins(snap.remainingTreasuryCoins)} (${snap.remainingTreasuryCoins.toLocaleString()}c)</span>`;
             statusEl.innerHTML = "";
             deductBtn.disabled = false;
         }
 
-        lastCalc = {
-            treasuryCoins,
-            payoutCoins,
-            totalShares,
-            oneShareCoins,
-            totalDistributedCoins,
-            undistributedRemainder,
-            remainingTreasuryCoins,
-            newGoldState: coinsToGold(remainingTreasuryCoins)
-        };
+        if (!canEdit) {
+            deductBtn.disabled = true;
+            deductBtn.title = "Owner permission on the Party Actor required.";
+        }
     }
 
     function rebuildTable(root) {
@@ -355,10 +403,23 @@ function formatCoins(totalCoins) {
         ]
     });
 
+    // Keep the treasury display live while the dialog is open.
+    const hookId = Hooks.on("updateActor", (actor) => {
+        if (actor.id !== party.id) return;
+        updateCalculations(dialog.element);
+    });
+    dialog.addEventListener("close", () => Hooks.off("updateActor", hookId));
+
     // Bind listeners via ApplicationV2's native "render" event
     dialog.addEventListener("render", () => {
         const root = dialog.element;
         if (!root) return;
+
+        const saveBtn = root.querySelector("#dh-save-flags");
+        if (!canEdit && saveBtn) {
+            saveBtn.disabled = true;
+            saveBtn.title = "Owner permission on the Party Actor required.";
+        }
 
         updateCalculations(root);
 
@@ -387,7 +448,7 @@ function formatCoins(totalCoins) {
             updateCalculations(root);
         });
 
-        // Quick percentage buttons
+        // Quick percentage buttons (read the live treasury)
         root.querySelectorAll(".dh-pct-btn").forEach((btn) => {
             btn.addEventListener("click", () => {
                 const pct = Number(btn.dataset.pct);
@@ -403,8 +464,7 @@ function formatCoins(totalCoins) {
         const handleRosterChange = (e) => {
             const row = e.target.closest("tr");
             if (!row) return;
-            const idx = Number(row.dataset.index);
-            const member = crew[idx];
+            const member = crew[Number(row.dataset.index)];
             if (!member) return;
 
             member.active = row.querySelector(".crew-active").checked;
@@ -423,8 +483,7 @@ function formatCoins(totalCoins) {
         tbody?.addEventListener("click", (e) => {
             const deleteBtn = e.target.closest(".crew-delete");
             if (!deleteBtn) return;
-            const idx = Number(deleteBtn.dataset.index);
-            crew.splice(idx, 1);
+            crew.splice(Number(deleteBtn.dataset.index), 1);
             rebuildTable(root);
         });
 
@@ -442,25 +501,27 @@ function formatCoins(totalCoins) {
 
         // Save roster to Party Actor flags
         root.querySelector("#dh-save-flags")?.addEventListener("click", async () => {
+            if (!canEdit) return;
             await party.setFlag(CONFIG.flagScope, CONFIG.flagKey, crew);
             ui.notifications.info(`Crew roster saved to ${party.name}'s flags.`);
         });
 
         // Send report to ChatMessage
         root.querySelector("#dh-btn-chat")?.addEventListener("click", async () => {
-            if (lastCalc.totalDistributedCoins <= 0) {
+            const snap = snapshot();
+            if (snap.paid <= 0) {
                 ui.notifications.warn("Nothing to report — total distributed payout is 0.");
                 return;
             }
 
             const activeLines = crew
-                .filter((m) => m.active && m.count > 0)
+                .filter((m) => snap.perHead.has(m))
                 .map((m) => {
-                    const eachCoins = Math.floor(lastCalc.oneShareCoins * Number(m.shares));
+                    const each = snap.perHead.get(m);
                     const qtyLabel = m.count > 1 ? ` (×${m.count})` : "";
                     return `<tr>
             <td><strong>${foundry.utils.escapeHTML(m.name)}</strong>${qtyLabel}<br><small>${m.shares} share${m.shares !== 1 ? "s" : ""} each</small></td>
-            <td style="text-align:right; vertical-align:middle;">${formatCoins(eachCoins)}<br><small>(${eachCoins} Coins)</small></td>
+            <td style="text-align:right; vertical-align:middle;">${formatCoins(each)}<br><small>(${each} Coins)</small></td>
           </tr>`;
                 })
                 .join("");
@@ -469,8 +530,8 @@ function formatCoins(totalCoins) {
       <div class="daggerheart chat-card">
         <h3 style="border-bottom:1px solid #444; padding-bottom:4px;">🏴‍☠️ Pirate Prize Shares</h3>
         <p style="margin:4px 0;">
-          <strong>Prize Pool:</strong> ${formatCoins(lastCalc.payoutCoins)} (${lastCalc.payoutCoins.toLocaleString()} Coins)<br>
-          <strong>Total Shares:</strong> ${lastCalc.totalShares} &nbsp;|&nbsp; <strong>1 Share:</strong> ${formatCoins(lastCalc.oneShareCoins)} (${lastCalc.oneShareCoins}c)
+          <strong>Prize Pool:</strong> ${formatCoins(snap.payoutCoins)} (${snap.payoutCoins.toLocaleString()} Coins)<br>
+          <strong>Total Shares:</strong> ${snap.totalShares} &nbsp;|&nbsp; <strong>1 Share ≈</strong> ${formatCoins(snap.oneShareCoins)} (${snap.oneShareCoins}c)
         </p>
         <table style="width:100%; border-collapse:collapse; font-size:12px;">
           <thead>
@@ -483,43 +544,61 @@ function formatCoins(totalCoins) {
         </table>
         <hr>
         <p style="margin:4px 0; font-size:12px;">
-          <strong>Total Paid Out:</strong> ${formatCoins(lastCalc.totalDistributedCoins)} (${lastCalc.totalDistributedCoins.toLocaleString()}c)<br>
-          <strong>Remaining Treasury:</strong> ${formatCoins(lastCalc.remainingTreasuryCoins)} (${lastCalc.remainingTreasuryCoins.toLocaleString()}c)
+          <strong>Total Paid Out:</strong> ${formatCoins(snap.paid)} (${snap.paid.toLocaleString()}c)<br>
+          <strong>Left in Treasury:</strong> ${formatCoins(snap.remainingTreasuryCoins)} (${snap.remainingTreasuryCoins.toLocaleString()}c)
         </p>
       </div>`;
 
             await ChatMessage.create({
-                user: game.user.id,
+                author: game.user.id,
                 speaker: ChatMessage.getSpeaker({ actor: party }),
                 content: chatHtml
             });
             ui.notifications.info("Dividend report posted to chat.");
         });
 
-        // Deduct from Party Actor treasury using DialogV2.confirm
+        // Deduct from Party Actor treasury (always recalculated from the live treasury)
         root.querySelector("#dh-btn-deduct")?.addEventListener("click", async () => {
-            if (lastCalc.totalDistributedCoins <= 0 || lastCalc.remainingTreasuryCoins < 0) return;
+            if (!canEdit) {
+                ui.notifications.warn("You need Owner permissions on the Party Actor.");
+                return;
+            }
+
+            const before = snapshot();
+            if (before.paid <= 0 || before.remainingTreasuryCoins < 0) {
+                updateCalculations(root);
+                ui.notifications.warn("Payout is empty or exceeds the current treasury.");
+                return;
+            }
 
             const confirmed = await DialogV2.confirm({
                 window: { title: "Confirm Treasury Deduction" },
-                content: `<p>Deduct <strong>${formatCoins(lastCalc.totalDistributedCoins)}</strong> (${lastCalc.totalDistributedCoins.toLocaleString()} Coins) from <strong>${foundry.utils.escapeHTML(party.name)}</strong>?</p>
-                  <p>New Treasury: <strong>${formatCoins(lastCalc.remainingTreasuryCoins)}</strong></p>`
+                content: `<p>Deduct <strong>${formatCoins(before.paid)}</strong> (${before.paid.toLocaleString()} Coins) from <strong>${foundry.utils.escapeHTML(party.name)}</strong>?</p>
+                  <p>New Treasury: <strong>${formatCoins(before.remainingTreasuryCoins)}</strong></p>`
             });
-
             if (!confirmed) return;
 
+            // The treasury may have changed while the confirm dialog was open: re-read it.
+            const live = snapshot();
+            if (live.paid <= 0 || live.remainingTreasuryCoins < 0) {
+                updateCalculations(root);
+                ui.notifications.error("The treasury changed in the meantime; nothing was deducted. Please check the numbers and try again.");
+                return;
+            }
+
+            const newGold = coinsToGold(live.remainingTreasuryCoins);
             await party.setFlag(CONFIG.flagScope, CONFIG.flagKey, crew);
             await party.update({
-                "system.gold.chests": lastCalc.newGoldState.chests,
-                "system.gold.bags": lastCalc.newGoldState.bags,
-                "system.gold.handfuls": lastCalc.newGoldState.handfuls,
-                "system.gold.coins": lastCalc.newGoldState.coins
+                "system.gold.chests": newGold.chests,
+                "system.gold.bags": newGold.bags,
+                "system.gold.handfuls": newGold.handfuls,
+                "system.gold.coins": newGold.coins
             });
 
             setInputsFromCoins(root, 0);
             updateCalculations(root);
 
-            ui.notifications.info(`Deducted ${formatCoins(lastCalc.totalDistributedCoins)} from ${party.name}.`);
+            ui.notifications.info(`Deducted ${formatCoins(live.paid)} from ${party.name}.`);
         });
     });
 
