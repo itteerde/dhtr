@@ -1,4 +1,5 @@
-let actors = game.folders.getName("The Party").contents.filter(a => a.type === 'character');
+//let actors = game.folders.getName("_The Party").contents.filter(a => a.type === 'character');
+let actors = game.users.filter(u => u.active && !u.isGM && u.character).map(u => u.character).sort((a, b) => a.name.localeCompare(b.name));
 
 let chatMessageContent = `
   <table>
@@ -6,8 +7,6 @@ let chatMessageContent = `
       <th>Character</th>
       <th><img width="20px" src="icons/consumables/potions/potion-tube-corked-red.webp"/></th>
       <th><img width="20px" src="icons/consumables/potions/potion-tube-corked-green.webp"/></th>
-      <th><img width="20px" src="icons/consumables/potions/potion-bottle-labeled-medicine-capped-red-black.webp"/></th>
-      <th><img width="20px" src="assets/art/splash/Rations.png"/></th>
     </tr>
 `;
 
@@ -18,8 +17,6 @@ for (const actor of actors) {
       <td>${actor.name.substring(0, 5)}</td>
       <td style="text-align: center;">${actor.items.find(i => i.name === 'Minor Health Potion') ? actor.items.find(i => i.name === 'Minor Health Potion').system.quantity : 0}</td>
       <td style="text-align: center;">${actor.items.find(i => i.name === 'Minor Stamina Potion') ? actor.items.find(i => i.name === 'Minor Stamina Potion').system.quantity : 0}</td>
-      <td style="text-align: center;">${actor.items.find(i => i.name === 'Vial of Darksmoke') ? actor.items.find(i => i.name === 'Vial of Darksmoke').system.quantity : 0}</td>
-      <td style="text-align: center;">${actor.items.find(i => i.name === 'Rations') ? actor.items.find(i => i.name === 'Rations').system.quantity : 0}</td>
     </tr>
   `;
   //actor.items.filter(i=>i.name.includes("Potion")).forEach(p=>console.log({character: actor.name, item: p.name, count: p.system.quantity}))
