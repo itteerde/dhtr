@@ -1,10 +1,3 @@
-/**
- * Daggerheart Pirate Prize Shares Macro (FoundryVTT v12+ / v13+ DialogV2)
- * - Compact single-row payout header + percentage strip
- * - Flex-expanding Crew Roster for maximum editing space
- * - 1:10 conversion per step (1 Chest = 10 Bags = 100 Handfuls = 1,000 Coins)
- */
-
 const CONFIG = {
     partyActorId: "DOl49XRf3tImaEW9",
     flagScope: "world",
@@ -37,6 +30,7 @@ const STATION_OPTIONS = [
 // --- Conversion Helpers (1:10 per step) ---
 
 function goldToCoins(gold) {
+    if (!gold) return 0;
     return (
         (Number(gold.chests) || 0) * CONFIG.rates.chests +
         (Number(gold.bags) || 0) * CONFIG.rates.bags +
@@ -63,6 +57,10 @@ function formatGold(goldObj) {
     if (goldObj.handfuls) parts.push(`${goldObj.handfuls} Handful${goldObj.handfuls !== 1 ? "s" : ""}`);
     if (goldObj.coins || parts.length === 0) parts.push(`${goldObj.coins} Coin${goldObj.coins !== 1 ? "s" : ""}`);
     return parts.join(", ");
+}
+
+function formatGoldShort(goldObj) {
+    return `${Number(goldObj?.chests) || 0}C · ${Number(goldObj?.bags) || 0}B · ${Number(goldObj?.handfuls) || 0}H · ${Number(goldObj?.coins) || 0}c`;
 }
 
 function formatCoins(totalCoins) {
@@ -104,29 +102,29 @@ function formatCoins(totalCoins) {
                 ).join("");
 
                 return `
-        <tr data-index="${idx}">
-          <td style="text-align:center;">
-            <input type="checkbox" class="crew-active" ${member.active ? "checked" : ""} title="Include in payout"/>
+        <tr data-index="${idx}" style="border-bottom: 1px solid rgba(122,121,113,0.3);">
+          <td style="text-align:center; padding:2px;">
+            <input type="checkbox" class="crew-active" ${member.active ? "checked" : ""} title="Include in payout" style="margin:0;"/>
           </td>
-          <td>
-            <input type="text" class="crew-name" value="${foundry.utils.escapeHTML(member.name)}"/>
+          <td style="padding:2px;">
+            <input type="text" class="crew-name" value="${foundry.utils.escapeHTML(member.name)}" style="width:100%; height:24px; padding:0 5px; font-size:12px;"/>
           </td>
-          <td>
-            <select class="crew-station">
+          <td style="padding:2px;">
+            <select class="crew-station" style="width:100%; height:24px; padding:0 4px; font-size:12px;">
               ${optionsHtml}
             </select>
           </td>
-          <td style="text-align:center;">
-            <input type="number" class="crew-count" value="${member.count}" min="0" step="1"/>
+          <td style="text-align:center; padding:2px;">
+            <input type="number" class="crew-count" value="${member.count}" min="0" step="1" style="width:54px; height:24px; padding:0 2px; text-align:center; font-size:12px;"/>
           </td>
-          <td class="crew-row-shares" style="text-align:right; font-weight:bold; padding-right:6px;">
+          <td class="crew-row-shares" style="text-align:right; font-weight:bold; padding:2px 6px 2px 2px;">
             ${member.active ? member.shares * member.count : 0}
           </td>
-          <td class="crew-row-payout" style="text-align:right; padding-right:4px; font-size:0.9em;">
-            -
+          <td class="crew-row-payout" style="text-align:right; padding:2px 6px 2px 2px; font-size:11.5px; white-space:nowrap;">
+            —
           </td>
-          <td style="text-align:center;">
-            <button type="button" class="crew-delete" data-index="${idx}" title="Remove">
+          <td style="text-align:center; padding:2px;">
+            <button type="button" class="crew-delete" data-index="${idx}" title="Remove" style="width:24px; height:24px; min-height:24px; padding:0; display:inline-flex; align-items:center; justify-content:center;">
               <i class="fas fa-trash"></i>
             </button>
           </td>
@@ -135,262 +133,87 @@ function formatCoins(totalCoins) {
             .join("");
     };
 
-    const content = `
-  <style>
-    .dh-prize-wrap {
-      font-size: 12.5px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      height: 100%;
-      min-height: 520px;
-    }
-    .dh-prize-box {
-      background: rgba(0, 0, 0, 0.08);
-      border: 1px solid var(--color-border-light-primary, #7a7971);
-      border-radius: 4px;
-      padding: 6px 8px;
-      flex-shrink: 0;
-    }
-    /* Compact Top Bar */
-    .dh-top-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: nowrap;
-    }
-    .dh-treasury-pill {
-      display: flex;
-      flex-direction: column;
-      line-height: 1.2;
-      min-width: 150px;
-    }
-    .dh-treasury-pill .dh-lbl {
-      font-size: 10px;
-      text-transform: uppercase;
-      opacity: 0.75;
-      font-weight: bold;
-    }
-    .dh-treasury-pill .dh-val {
-      font-weight: bold;
-      font-size: 12px;
-      white-space: nowrap;
-    }
-    .dh-tier-strip {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-    }
-    .dh-tier-field {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      font-size: 10px;
-      font-weight: bold;
-      line-height: 1.1;
-    }
-    .dh-tier-field span {
-      margin-bottom: 2px;
-      opacity: 0.85;
-    }
-    .dh-tier-field input {
-      width: 52px;
-      height: 24px;
-      padding: 0 3px;
-      text-align: center;
-      font-weight: bold;
-      font-size: 12px;
-    }
-    .dh-tier-field.dh-total-field {
-      border-left: 1px solid var(--color-border-light-primary, #7a7971);
-      padding-left: 6px;
-      margin-left: 2px;
-    }
-    .dh-tier-field.dh-total-field input {
-      width: 74px;
-    }
-    /* Row 2: Quick Percentage Strip */
-    .dh-pct-row {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      margin-top: 5px;
-      padding-top: 5px;
-      border-top: 1px solid rgba(122, 121, 113, 0.35);
-    }
-    .dh-pct-row .dh-pct-label {
-      font-size: 11px;
-      font-weight: bold;
-      opacity: 0.8;
-      margin-right: 4px;
-      white-space: nowrap;
-    }
-    .dh-pct-row button {
-      flex: 1;
-      height: 22px;
-      min-height: 22px;
-      line-height: 1;
-      font-size: 11px;
-      padding: 0 4px;
-    }
-    /* Expanding Crew Roster Box */
-    .dh-roster-box {
-      flex: 1 1 auto;
-      display: flex;
-      flex-direction: column;
-      min-height: 240px;
-      overflow: hidden;
-    }
-    .dh-roster-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 4px;
-      flex-shrink: 0;
-    }
-    .dh-roster-header button {
-      height: 22px;
-      min-height: 22px;
-      line-height: 1;
-      font-size: 11px;
-      padding: 0 8px;
-    }
-    .dh-roster-scroll {
-      flex: 1 1 auto;
-      overflow-y: auto;
-      border-top: 1px solid var(--color-border-light-primary, #7a7971);
-    }
-    .dh-prize-table {
-      width: 100%;
-      border-collapse: collapse;
-    }
-    .dh-prize-table thead th {
-      position: sticky;
-      top: 0;
-      background: var(--color-bg-option, #222);
-      z-index: 1;
-      text-align: left;
-      border-bottom: 1px solid var(--color-border-light-primary, #7a7971);
-      padding: 4px 3px;
-      font-size: 11px;
-    }
-    .dh-prize-table tbody tr {
-      border-bottom: 1px solid rgba(122, 121, 113, 0.3);
-    }
-    .dh-prize-table td {
-      padding: 2px 3px;
-      vertical-align: middle;
-    }
-    .dh-prize-table input[type="text"],
-    .dh-prize-table select {
-      width: 100%;
-      height: 24px;
-      font-size: 12px;
-      padding: 0 4px;
-    }
-    .dh-prize-table input[type="number"] {
-      width: 48px;
-      height: 24px;
-      text-align: center;
-      font-size: 12px;
-      padding: 0 2px;
-    }
-    .dh-prize-table .crew-delete {
-      width: 24px;
-      height: 24px;
-      min-height: 24px;
-      line-height: 1;
-      padding: 0;
-    }
-    /* Compact Summary Grid */
-    .dh-summary-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 2px 12px;
-      font-size: 12px;
-    }
-    .dh-actions {
-      display: flex;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-    .dh-actions button {
-      flex: 1;
-      height: 30px;
-      font-weight: bold;
-    }
-    .dh-warn { color: #d32f2f; font-weight: bold; }
-    .dh-ok { color: #388e3c; font-weight: bold; }
-  </style>
+    const initialGold = party.system?.gold ?? { chests: 0, bags: 0, handfuls: 0, coins: 0 };
+    const initialTreasuryCoins = goldToCoins(initialGold);
 
-  <div class="dh-prize-wrap">
-    <!-- Compact Top Bar: Treasury + Single-Row Payout Inputs + Percentage Row -->
-    <div class="dh-prize-box">
-      <div class="dh-top-row">
-        <div class="dh-treasury-pill">
-          <span class="dh-lbl">Party Treasury</span>
-          <span class="dh-val" id="dh-treasury-display" title="Current Party Gold"></span>
+    const tierLabelStyle = "display:flex; flex-direction:column; align-items:center; font-size:10px; font-weight:bold; line-height:1.1; margin:0;";
+    const tierInputStyle = "width:56px; height:24px; padding:0 3px; text-align:center; font-weight:bold; font-size:12px; margin-top:2px;";
+    const pctBtnStyle = "flex:1; height:22px; min-height:22px; line-height:1; font-size:11px; padding:0 6px; margin:0;";
+
+    const content = `
+  <div style="font-size:12.5px; display:flex; flex-direction:column; gap:6px; height:100%;">
+    
+    <!-- Compact Top Bar: Row 1 (Treasury + Payout Inputs) & Row 2 (Percentage Strip) -->
+    <div style="background:rgba(0,0,0,0.12); border:1px solid var(--color-border-light-primary, #7a7971); border-radius:4px; padding:6px 8px; flex-shrink:0;">
+      
+      <!-- Row 1 -->
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+        <div style="display:flex; flex-direction:column; line-height:1.2; min-width:140px;">
+          <span style="font-size:10px; text-transform:uppercase; opacity:0.75; font-weight:bold;">Party Treasury</span>
+          <span id="dh-treasury-display" style="font-weight:bold; font-size:12.5px; white-space:nowrap;">${initialTreasuryCoins.toLocaleString()} Coins</span>
+          <span id="dh-treasury-tiers" style="font-size:10.5px; opacity:0.8; white-space:nowrap;">${formatGoldShort(initialGold)}</span>
         </div>
 
-        <div class="dh-tier-strip">
-          <label class="dh-tier-field" title="1 Chest = 1,000 Coins">
-            <span>Chests</span>
-            <input type="number" id="pay-chests" min="0" value="0"/>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <label style="${tierLabelStyle}" title="Payout Chests (1 Chest = 1,000 Coins)">
+            <span>Pay Chests</span>
+            <input type="number" id="pay-chests" min="0" value="0" style="${tierInputStyle}"/>
           </label>
-          <label class="dh-tier-field" title="1 Bag = 100 Coins">
-            <span>Bags</span>
-            <input type="number" id="pay-bags" min="0" value="0"/>
+          <label style="${tierLabelStyle}" title="Payout Bags (1 Bag = 100 Coins)">
+            <span>Pay Bags</span>
+            <input type="number" id="pay-bags" min="0" value="0" style="${tierInputStyle}"/>
           </label>
-          <label class="dh-tier-field" title="1 Handful = 10 Coins">
-            <span>Handfuls</span>
-            <input type="number" id="pay-handfuls" min="0" value="0"/>
+          <label style="${tierLabelStyle}" title="Payout Handfuls (1 Handful = 10 Coins)">
+            <span>Pay Handfuls</span>
+            <input type="number" id="pay-handfuls" min="0" value="0" style="${tierInputStyle}"/>
           </label>
-          <label class="dh-tier-field" title="1 Coin">
-            <span>Coins</span>
-            <input type="number" id="pay-coins" min="0" value="0"/>
+          <label style="${tierLabelStyle}" title="Payout Coins (1 Coin)">
+            <span>Pay Coins</span>
+            <input type="number" id="pay-coins" min="0" value="0" style="${tierInputStyle}"/>
           </label>
-          <label class="dh-tier-field dh-total-field" title="Total payout converted to base Coins">
-            <span>Total Coins</span>
-            <input type="number" id="pay-total-coins" min="0" value="0"/>
+          <label style="${tierLabelStyle} border-left:1px solid rgba(122,121,113,0.5); padding-left:8px; margin-left:2px;" title="Total payout converted to base Coins">
+            <span>Total Payout</span>
+            <input type="number" id="pay-total-coins" min="0" value="0" style="${tierInputStyle} width:78px;"/>
           </label>
         </div>
       </div>
 
-      <div class="dh-pct-row">
-        <span class="dh-pct-label">Quick Payout:</span>
-        <button type="button" class="dh-pct-btn" data-pct="0.25">25%</button>
-        <button type="button" class="dh-pct-btn" data-pct="0.50">50%</button>
-        <button type="button" class="dh-pct-btn" data-pct="0.75">75%</button>
-        <button type="button" class="dh-pct-btn" data-pct="1.00">100%</button>
-        <button type="button" class="dh-pct-btn" data-pct="0" style="flex: 0.7;">Clear</button>
+      <!-- Row 2: Quick Percentages -->
+      <div style="display:flex; align-items:center; gap:5px; margin-top:6px; padding-top:5px; border-top:1px solid rgba(122,121,113,0.35);">
+        <span style="font-size:11px; font-weight:bold; opacity:0.8; margin-right:4px; white-space:nowrap;">Quick Payout:</span>
+        <button type="button" class="dh-pct-btn" data-pct="0.25" style="${pctBtnStyle}">25%</button>
+        <button type="button" class="dh-pct-btn" data-pct="0.50" style="${pctBtnStyle}">50%</button>
+        <button type="button" class="dh-pct-btn" data-pct="0.75" style="${pctBtnStyle}">75%</button>
+        <button type="button" class="dh-pct-btn" data-pct="1.00" style="${pctBtnStyle}">100%</button>
+        <button type="button" class="dh-pct-btn" data-pct="0" style="${pctBtnStyle} flex:0.7;">Clear</button>
       </div>
     </div>
 
-    <!-- Main Space: Crew Roster -->
-    <div class="dh-prize-box dh-roster-box">
-      <div class="dh-roster-header">
+    <!-- Main Space: Expanding Crew Roster -->
+    <div style="background:rgba(0,0,0,0.12); border:1px solid var(--color-border-light-primary, #7a7971); border-radius:4px; padding:6px 8px; flex:1 1 auto; display:flex; flex-direction:column; min-height:280px; overflow:hidden;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; flex-shrink:0;">
         <strong>Crew & Prize Shares</strong>
-        <div style="display:flex; gap:4px;">
-          <button type="button" id="dh-add-row">
+        <div style="display:flex; gap:5px;">
+          <button type="button" id="dh-add-row" style="width:auto; height:22px; min-height:22px; line-height:1; font-size:11px; padding:0 8px; margin:0;">
             <i class="fas fa-plus"></i> Add Entry
           </button>
-          <button type="button" id="dh-save-flags">
+          <button type="button" id="dh-save-flags" style="width:auto; height:22px; min-height:22px; line-height:1; font-size:11px; padding:0 8px; margin:0;">
             <i class="fas fa-save"></i> Save Roster
           </button>
         </div>
       </div>
-      <div class="dh-roster-scroll">
-        <table class="dh-prize-table">
+
+      <div style="flex:1 1 auto; overflow-y:auto; border-top:1px solid rgba(122,121,113,0.5);">
+        <table style="width:100%; border-collapse:collapse; margin:0;">
           <thead>
-            <tr>
-              <th style="width:28px; text-align:center;" title="Present / Paid">Pay</th>
-              <th>Name / Group</th>
-              <th style="width:145px;">Station</th>
-              <th style="width:52px; text-align:center;">Qty</th>
-              <th style="width:48px; text-align:right;">Shares</th>
-              <th style="width:155px; text-align:right;">Each Gets</th>
-              <th style="width:28px;"></th>
+            <tr style="border-bottom:1px solid rgba(122,121,113,0.6); font-size:11px;">
+              <th style="width:30px; text-align:center; padding:4px 2px;" title="Present / Paid">Pay</th>
+              <th style="text-align:left; padding:4px 2px;">Name / Group</th>
+              <th style="width:165px; text-align:left; padding:4px 2px;">Station</th>
+              <th style="width:58px; text-align:center; padding:4px 2px;">Qty</th>
+              <th style="width:50px; text-align:right; padding:4px 6px 4px 2px;">Shares</th>
+              <th style="width:160px; text-align:right; padding:4px 6px 4px 2px;">Each Gets</th>
+              <th style="width:28px; padding:4px 2px;"></th>
             </tr>
           </thead>
           <tbody id="dh-crew-tbody">
@@ -401,8 +224,8 @@ function formatCoins(totalCoins) {
     </div>
 
     <!-- Compact Live Preview -->
-    <div class="dh-prize-box" id="dh-preview-box">
-      <div class="dh-summary-grid">
+    <div style="background:rgba(0,0,0,0.12); border:1px solid var(--color-border-light-primary, #7a7971); border-radius:4px; padding:6px 8px; flex-shrink:0;">
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:2px 12px; font-size:12px;">
         <div><strong>Active Shares:</strong> <span id="prev-total-shares">0</span></div>
         <div><strong>1 Share:</strong> <span id="prev-one-share">0 Coins</span></div>
         <div><strong>Total Paid:</strong> <span id="prev-total-paid">0 Coins</span></div>
@@ -413,11 +236,11 @@ function formatCoins(totalCoins) {
     </div>
 
     <!-- Action Buttons -->
-    <div class="dh-actions">
-      <button type="button" id="dh-btn-chat">
+    <div style="display:flex; gap:8px; flex-shrink:0;">
+      <button type="button" id="dh-btn-chat" style="flex:1; height:30px; font-weight:bold; margin:0;">
         <i class="fas fa-comment-alt"></i> Send Report to Chat
       </button>
-      <button type="button" id="dh-btn-deduct">
+      <button type="button" id="dh-btn-deduct" style="flex:1; height:30px; font-weight:bold; margin:0;">
         <i class="fas fa-coins"></i> Deduct from Treasury
       </button>
     </div>
@@ -435,11 +258,18 @@ function formatCoins(totalCoins) {
     }
 
     function updateCalculations(root) {
-        const currentGold = party.system.gold;
+        const currentGold = party.system?.gold ?? { chests: 0, bags: 0, handfuls: 0, coins: 0 };
         const treasuryCoins = goldToCoins(currentGold);
+
         const treasuryEl = root.querySelector("#dh-treasury-display");
-        treasuryEl.textContent = `${treasuryCoins.toLocaleString()} Coins`;
-        treasuryEl.title = formatGold(currentGold);
+        const treasuryTiersEl = root.querySelector("#dh-treasury-tiers");
+        if (treasuryEl) {
+            treasuryEl.textContent = `${treasuryCoins.toLocaleString()} Coins`;
+            treasuryEl.title = formatGold(currentGold);
+        }
+        if (treasuryTiersEl) {
+            treasuryTiersEl.textContent = formatGoldShort(currentGold);
+        }
 
         let totalShares = 0;
         crew.forEach((m) => {
@@ -475,15 +305,15 @@ function formatCoins(totalCoins) {
         const deductBtn = root.querySelector("#dh-btn-deduct");
 
         if (remainingTreasuryCoins < 0) {
-            remainingEl.innerHTML = `<span class="dh-warn">Insufficient Funds!</span>`;
-            statusEl.innerHTML = `<span class="dh-warn">Payout exceeds treasury by ${formatCoins(Math.abs(remainingTreasuryCoins))}.</span>`;
+            remainingEl.innerHTML = `<span style="color:#ef5350; font-weight:bold;">Insufficient Funds!</span>`;
+            statusEl.innerHTML = `<span style="color:#ef5350; font-weight:bold;">Payout exceeds treasury by ${formatCoins(Math.abs(remainingTreasuryCoins))}.</span>`;
             deductBtn.disabled = true;
         } else if (totalDistributedCoins <= 0) {
             remainingEl.textContent = `${treasuryCoins.toLocaleString()}c`;
             statusEl.innerHTML = `<span style="opacity:0.8;">Select a payout amount large enough to award at least 1 coin per share.</span>`;
             deductBtn.disabled = true;
         } else {
-            remainingEl.innerHTML = `<span class="dh-ok">${formatCoins(remainingTreasuryCoins)} (${remainingTreasuryCoins.toLocaleString()}c)</span>`;
+            remainingEl.innerHTML = `<span style="color:#66bb6a; font-weight:bold;">${formatCoins(remainingTreasuryCoins)} (${remainingTreasuryCoins.toLocaleString()}c)</span>`;
             statusEl.innerHTML = "";
             deductBtn.disabled = false;
         }
@@ -512,7 +342,7 @@ function formatCoins(totalCoins) {
             resizable: true
         },
         position: {
-            width: 680,
+            width: 760,
             height: 680
         },
         content,
@@ -522,172 +352,176 @@ function formatCoins(totalCoins) {
                 label: "Close",
                 icon: "fas fa-times"
             }
-        ],
-        render: (event, app) => {
-            const root = app?.element ?? event.target.element;
-            updateCalculations(root);
-
-            // Tier inputs -> update total coins
-            ["#pay-chests", "#pay-bags", "#pay-handfuls", "#pay-coins"].forEach((selector) => {
-                root.querySelector(selector).addEventListener("input", () => {
-                    payoutCoins = goldToCoins({
-                        chests: Math.max(0, parseInt(root.querySelector("#pay-chests").value) || 0),
-                        bags: Math.max(0, parseInt(root.querySelector("#pay-bags").value) || 0),
-                        handfuls: Math.max(0, parseInt(root.querySelector("#pay-handfuls").value) || 0),
-                        coins: Math.max(0, parseInt(root.querySelector("#pay-coins").value) || 0)
-                    });
-                    root.querySelector("#pay-total-coins").value = payoutCoins;
-                    updateCalculations(root);
-                });
-            });
-
-            // Total coins input -> update tier breakdown
-            root.querySelector("#pay-total-coins").addEventListener("input", (e) => {
-                payoutCoins = Math.max(0, parseInt(e.target.value) || 0);
-                const breakdown = coinsToGold(payoutCoins);
-                root.querySelector("#pay-chests").value = breakdown.chests;
-                root.querySelector("#pay-bags").value = breakdown.bags;
-                root.querySelector("#pay-handfuls").value = breakdown.handfuls;
-                root.querySelector("#pay-coins").value = breakdown.coins;
-                updateCalculations(root);
-            });
-
-            // Quick percentage buttons
-            root.querySelectorAll(".dh-pct-btn").forEach((btn) => {
-                btn.addEventListener("click", () => {
-                    const pct = Number(btn.dataset.pct);
-                    const treasuryCoins = goldToCoins(party.system.gold);
-                    setInputsFromCoins(root, Math.floor(treasuryCoins * pct));
-                    updateCalculations(root);
-                });
-            });
-
-            // Delegated events on the crew table
-            const tbody = root.querySelector("#dh-crew-tbody");
-
-            const handleRosterChange = (e) => {
-                const row = e.target.closest("tr");
-                if (!row) return;
-                const idx = Number(row.dataset.index);
-                const member = crew[idx];
-                if (!member) return;
-
-                member.active = row.querySelector(".crew-active").checked;
-                member.name = row.querySelector(".crew-name").value;
-                const stationSelect = row.querySelector(".crew-station");
-                member.shares = Number(stationSelect.value);
-                member.station = stationSelect.options[stationSelect.selectedIndex].text;
-                member.count = Math.max(0, parseInt(row.querySelector(".crew-count").value) || 0);
-
-                updateCalculations(root);
-            };
-
-            tbody.addEventListener("input", handleRosterChange);
-            tbody.addEventListener("change", handleRosterChange);
-
-            tbody.addEventListener("click", (e) => {
-                const deleteBtn = e.target.closest(".crew-delete");
-                if (!deleteBtn) return;
-                const idx = Number(deleteBtn.dataset.index);
-                crew.splice(idx, 1);
-                rebuildTable(root);
-            });
-
-            // Add row
-            root.querySelector("#dh-add-row").addEventListener("click", () => {
-                crew.push({
-                    name: "New Crew",
-                    station: "Unranked Crew (1)",
-                    shares: 1,
-                    count: 1,
-                    active: true
-                });
-                rebuildTable(root);
-            });
-
-            // Save roster to Party Actor flags
-            root.querySelector("#dh-save-flags").addEventListener("click", async () => {
-                await party.setFlag(CONFIG.flagScope, CONFIG.flagKey, crew);
-                ui.notifications.info(`Crew roster saved to ${party.name}'s flags.`);
-            });
-
-            // Send report to ChatMessage
-            root.querySelector("#dh-btn-chat").addEventListener("click", async () => {
-                if (lastCalc.totalDistributedCoins <= 0) {
-                    ui.notifications.warn("Nothing to report — total distributed payout is 0.");
-                    return;
-                }
-
-                const activeLines = crew
-                    .filter((m) => m.active && m.count > 0)
-                    .map((m) => {
-                        const eachCoins = Math.floor(lastCalc.oneShareCoins * Number(m.shares));
-                        const qtyLabel = m.count > 1 ? ` (×${m.count})` : "";
-                        return `<tr>
-              <td><strong>${foundry.utils.escapeHTML(m.name)}</strong>${qtyLabel}<br><small>${m.shares} share${m.shares !== 1 ? "s" : ""} each</small></td>
-              <td style="text-align:right; vertical-align:middle;">${formatCoins(eachCoins)}<br><small>(${eachCoins} Coins)</small></td>
-            </tr>`;
-                    })
-                    .join("");
-
-                const chatHtml = `
-        <div class="daggerheart chat-card">
-          <h3 style="border-bottom:1px solid #444; padding-bottom:4px;">🏴‍☠️ Pirate Prize Shares</h3>
-          <p style="margin:4px 0;">
-            <strong>Prize Pool:</strong> ${formatCoins(lastCalc.payoutCoins)} (${lastCalc.payoutCoins.toLocaleString()} Coins)<br>
-            <strong>Total Shares:</strong> ${lastCalc.totalShares} &nbsp;|&nbsp; <strong>1 Share:</strong> ${formatCoins(lastCalc.oneShareCoins)} (${lastCalc.oneShareCoins}c)
-          </p>
-          <table style="width:100%; border-collapse:collapse; font-size:12px;">
-            <thead>
-              <tr style="border-bottom:1px solid #666;">
-                <th style="text-align:left;">Crew / Station</th>
-                <th style="text-align:right;">Payout (Each)</th>
-              </tr>
-            </thead>
-            <tbody>${activeLines}</tbody>
-          </table>
-          <hr>
-          <p style="margin:4px 0; font-size:12px;">
-            <strong>Total Paid Out:</strong> ${formatCoins(lastCalc.totalDistributedCoins)} (${lastCalc.totalDistributedCoins.toLocaleString()}c)<br>
-            <strong>Remaining Treasury:</strong> ${formatCoins(lastCalc.remainingTreasuryCoins)} (${lastCalc.remainingTreasuryCoins.toLocaleString()}c)
-          </p>
-        </div>`;
-
-                await ChatMessage.create({
-                    user: game.user.id,
-                    speaker: ChatMessage.getSpeaker({ actor: party }),
-                    content: chatHtml
-                });
-                ui.notifications.info("Dividend report posted to chat.");
-            });
-
-            // Deduct from Party Actor treasury using DialogV2.confirm
-            root.querySelector("#dh-btn-deduct").addEventListener("click", async () => {
-                if (lastCalc.totalDistributedCoins <= 0 || lastCalc.remainingTreasuryCoins < 0) return;
-
-                const confirmed = await DialogV2.confirm({
-                    window: { title: "Confirm Treasury Deduction" },
-                    content: `<p>Deduct <strong>${formatCoins(lastCalc.totalDistributedCoins)}</strong> (${lastCalc.totalDistributedCoins.toLocaleString()} Coins) from <strong>${foundry.utils.escapeHTML(party.name)}</strong>?</p>
-                    <p>New Treasury: <strong>${formatCoins(lastCalc.remainingTreasuryCoins)}</strong></p>`
-                });
-
-                if (!confirmed) return;
-
-                await party.setFlag(CONFIG.flagScope, CONFIG.flagKey, crew);
-                await party.update({
-                    "system.gold.chests": lastCalc.newGoldState.chests,
-                    "system.gold.bags": lastCalc.newGoldState.bags,
-                    "system.gold.handfuls": lastCalc.newGoldState.handfuls,
-                    "system.gold.coins": lastCalc.newGoldState.coins
-                });
-
-                setInputsFromCoins(root, 0);
-                updateCalculations(root);
-
-                ui.notifications.info(`Deducted ${formatCoins(lastCalc.totalDistributedCoins)} from ${party.name}.`);
-            });
-        }
+        ]
     });
 
-    dialog.render({ force: true });
+    // Bind listeners via ApplicationV2's native "render" event
+    dialog.addEventListener("render", () => {
+        const root = dialog.element;
+        if (!root) return;
+
+        updateCalculations(root);
+
+        // Tier inputs -> update total coins
+        ["#pay-chests", "#pay-bags", "#pay-handfuls", "#pay-coins"].forEach((selector) => {
+            root.querySelector(selector)?.addEventListener("input", () => {
+                payoutCoins = goldToCoins({
+                    chests: Math.max(0, parseInt(root.querySelector("#pay-chests").value) || 0),
+                    bags: Math.max(0, parseInt(root.querySelector("#pay-bags").value) || 0),
+                    handfuls: Math.max(0, parseInt(root.querySelector("#pay-handfuls").value) || 0),
+                    coins: Math.max(0, parseInt(root.querySelector("#pay-coins").value) || 0)
+                });
+                root.querySelector("#pay-total-coins").value = payoutCoins;
+                updateCalculations(root);
+            });
+        });
+
+        // Total coins input -> update tier breakdown
+        root.querySelector("#pay-total-coins")?.addEventListener("input", (e) => {
+            payoutCoins = Math.max(0, parseInt(e.target.value) || 0);
+            const breakdown = coinsToGold(payoutCoins);
+            root.querySelector("#pay-chests").value = breakdown.chests;
+            root.querySelector("#pay-bags").value = breakdown.bags;
+            root.querySelector("#pay-handfuls").value = breakdown.handfuls;
+            root.querySelector("#pay-coins").value = breakdown.coins;
+            updateCalculations(root);
+        });
+
+        // Quick percentage buttons
+        root.querySelectorAll(".dh-pct-btn").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                const pct = Number(btn.dataset.pct);
+                const treasuryCoins = goldToCoins(party.system?.gold);
+                setInputsFromCoins(root, Math.floor(treasuryCoins * pct));
+                updateCalculations(root);
+            });
+        });
+
+        // Delegated events on the crew table
+        const tbody = root.querySelector("#dh-crew-tbody");
+
+        const handleRosterChange = (e) => {
+            const row = e.target.closest("tr");
+            if (!row) return;
+            const idx = Number(row.dataset.index);
+            const member = crew[idx];
+            if (!member) return;
+
+            member.active = row.querySelector(".crew-active").checked;
+            member.name = row.querySelector(".crew-name").value;
+            const stationSelect = row.querySelector(".crew-station");
+            member.shares = Number(stationSelect.value);
+            member.station = stationSelect.options[stationSelect.selectedIndex].text;
+            member.count = Math.max(0, parseInt(row.querySelector(".crew-count").value) || 0);
+
+            updateCalculations(root);
+        };
+
+        tbody?.addEventListener("input", handleRosterChange);
+        tbody?.addEventListener("change", handleRosterChange);
+
+        tbody?.addEventListener("click", (e) => {
+            const deleteBtn = e.target.closest(".crew-delete");
+            if (!deleteBtn) return;
+            const idx = Number(deleteBtn.dataset.index);
+            crew.splice(idx, 1);
+            rebuildTable(root);
+        });
+
+        // Add row
+        root.querySelector("#dh-add-row")?.addEventListener("click", () => {
+            crew.push({
+                name: "New Crew",
+                station: "Unranked Crew (1)",
+                shares: 1,
+                count: 1,
+                active: true
+            });
+            rebuildTable(root);
+        });
+
+        // Save roster to Party Actor flags
+        root.querySelector("#dh-save-flags")?.addEventListener("click", async () => {
+            await party.setFlag(CONFIG.flagScope, CONFIG.flagKey, crew);
+            ui.notifications.info(`Crew roster saved to ${party.name}'s flags.`);
+        });
+
+        // Send report to ChatMessage
+        root.querySelector("#dh-btn-chat")?.addEventListener("click", async () => {
+            if (lastCalc.totalDistributedCoins <= 0) {
+                ui.notifications.warn("Nothing to report — total distributed payout is 0.");
+                return;
+            }
+
+            const activeLines = crew
+                .filter((m) => m.active && m.count > 0)
+                .map((m) => {
+                    const eachCoins = Math.floor(lastCalc.oneShareCoins * Number(m.shares));
+                    const qtyLabel = m.count > 1 ? ` (×${m.count})` : "";
+                    return `<tr>
+            <td><strong>${foundry.utils.escapeHTML(m.name)}</strong>${qtyLabel}<br><small>${m.shares} share${m.shares !== 1 ? "s" : ""} each</small></td>
+            <td style="text-align:right; vertical-align:middle;">${formatCoins(eachCoins)}<br><small>(${eachCoins} Coins)</small></td>
+          </tr>`;
+                })
+                .join("");
+
+            const chatHtml = `
+      <div class="daggerheart chat-card">
+        <h3 style="border-bottom:1px solid #444; padding-bottom:4px;">🏴‍☠️ Pirate Prize Shares</h3>
+        <p style="margin:4px 0;">
+          <strong>Prize Pool:</strong> ${formatCoins(lastCalc.payoutCoins)} (${lastCalc.payoutCoins.toLocaleString()} Coins)<br>
+          <strong>Total Shares:</strong> ${lastCalc.totalShares} &nbsp;|&nbsp; <strong>1 Share:</strong> ${formatCoins(lastCalc.oneShareCoins)} (${lastCalc.oneShareCoins}c)
+        </p>
+        <table style="width:100%; border-collapse:collapse; font-size:12px;">
+          <thead>
+            <tr style="border-bottom:1px solid #666;">
+              <th style="text-align:left;">Crew / Station</th>
+              <th style="text-align:right;">Payout (Each)</th>
+            </tr>
+          </thead>
+          <tbody>${activeLines}</tbody>
+        </table>
+        <hr>
+        <p style="margin:4px 0; font-size:12px;">
+          <strong>Total Paid Out:</strong> ${formatCoins(lastCalc.totalDistributedCoins)} (${lastCalc.totalDistributedCoins.toLocaleString()}c)<br>
+          <strong>Remaining Treasury:</strong> ${formatCoins(lastCalc.remainingTreasuryCoins)} (${lastCalc.remainingTreasuryCoins.toLocaleString()}c)
+        </p>
+      </div>`;
+
+            await ChatMessage.create({
+                user: game.user.id,
+                speaker: ChatMessage.getSpeaker({ actor: party }),
+                content: chatHtml
+            });
+            ui.notifications.info("Dividend report posted to chat.");
+        });
+
+        // Deduct from Party Actor treasury using DialogV2.confirm
+        root.querySelector("#dh-btn-deduct")?.addEventListener("click", async () => {
+            if (lastCalc.totalDistributedCoins <= 0 || lastCalc.remainingTreasuryCoins < 0) return;
+
+            const confirmed = await DialogV2.confirm({
+                window: { title: "Confirm Treasury Deduction" },
+                content: `<p>Deduct <strong>${formatCoins(lastCalc.totalDistributedCoins)}</strong> (${lastCalc.totalDistributedCoins.toLocaleString()} Coins) from <strong>${foundry.utils.escapeHTML(party.name)}</strong>?</p>
+                  <p>New Treasury: <strong>${formatCoins(lastCalc.remainingTreasuryCoins)}</strong></p>`
+            });
+
+            if (!confirmed) return;
+
+            await party.setFlag(CONFIG.flagScope, CONFIG.flagKey, crew);
+            await party.update({
+                "system.gold.chests": lastCalc.newGoldState.chests,
+                "system.gold.bags": lastCalc.newGoldState.bags,
+                "system.gold.handfuls": lastCalc.newGoldState.handfuls,
+                "system.gold.coins": lastCalc.newGoldState.coins
+            });
+
+            setInputsFromCoins(root, 0);
+            updateCalculations(root);
+
+            ui.notifications.info(`Deducted ${formatCoins(lastCalc.totalDistributedCoins)} from ${party.name}.`);
+        });
+    });
+
+    await dialog.render({ force: true });
 })();
