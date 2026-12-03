@@ -1,20 +1,22 @@
 /**
- * Party Status (with Companions) – Foundry VTT v14 macro (Daggerheart)
+ * Party Status (with Companions & NPC Officers) – Foundry VTT v14 macro (Daggerheart)
  *
  *  - Updates live: hooks are registered when the dialog opens and removed when it closes.
  *  - "Online players only" switches between online-only and all players.
- *  - "NPCs" shows a separate section below the players with the character-type
- *    Actors found in the Actor folder named "Companions".
+ *  - Companions (type: "companion" in the COMPANIONS folder) appear directly beneath their
+ *    partner PC (matched via .system.partner.id), indented with a subtle tree connector,
+ *    showing only their Stress bar.
+ *  - "NPC Officers" shows a separate section below the players with the Actors found in the
+ *    Actor folder named NPC_FOLDER, showing only HP and Stress.
  *  - Running the macro again while the dialog is open just brings it to the front.
- * 
+ *
  * img: 'icons/sundries/documents/document-sealed-signatures-red.webp'
  */
 
-const ONLINE_ONLY_DEFAULT = false; // initial state of "Online players only"
-const SHOW_NPCS_DEFAULT = false;   // initial state of "NPCs"
-const NPC_FOLDER = "Companions";   // name of the Actor folder to read
-const NPC_OFFICERS = "NPC Officers"; // name of the NPC crew members that actually exist as real Actors, so not the minions being rolled into the ship's stress
-const COMPANIONS = "Companions"; // name of the Companions folder (type: 'companion', who should be associated via their sytem.partner, by their system.partner.id being the id of the PC)
+const ONLINE_ONLY_DEFAULT = false;      // initial state of "Online players only"
+const SHOW_NPCS_DEFAULT = false;        // initial state of "NPC Officers"
+const NPC_FOLDER = "NPC Officers";      // name of the Actor folder for NPC Officers
+const COMPANIONS = "Companions";        // name of the Actor folder for Companions
 
 (async () => {
     const { DialogV2 } = foundry.applications.api;
@@ -41,6 +43,7 @@ const COMPANIONS = "Companions"; // name of the Companions folder (type: 'compan
                 if (valObj && typeof valObj === "object" && "value" in valObj) {
                     const val = Number(valObj.value) || 0;
                     const max = Number(valObj.max) || defaultMax;
+                    if (max <= 0 && val <= 0) return null;
                     const pct = max > 0 ? Math.min(100, Math.max(0, Math.round((val / max) * 100))) : 0;
                     return { text: max > 0 ? `${val}/${max}` : `${val}`, pct };
                 }
@@ -63,30 +66,62 @@ const COMPANIONS = "Companions"; // name of the Companions folder (type: 'compan
         "flags.daggerheart.actionTokens"
     ];
 
-    /** Collects the player rows and (optionally) the companion rows. */
+    /** Resolves companion Actors in COMPANIONS linked to a given PC Actor via .system.partner.id. */
+    const findCompanionsFor = (pcActor, companionFolder) => {
+        const source = companionFolder ? companionFolder.contents : game.actors.contents;
+        return source
+            .filter((a) => a.type === "companion" && a.system?.partner?.id === pcActor.id)
+            .sort((a, b) => a.name.localeCompare(b.name));
+    };
+
+    /** Collects the player rows (with nested companions) and (optionally) NPC Officer rows. */
     const collectData = () => {
         const combatants = game.combat?.combatants ?? [];
+        const companionFolder = COMPANIONS
+            ? game.folders.find((f) => f.name === COMPANIONS && f.type === "Actor")
+            : null;
 
-        const rowFor = (a, tooltip, online) => {
+        const rowFor = (a, tooltip, online, kind = "pc") => {
             const s = a.system ?? {};
             const combatant = combatants.find((c) => c.actorId === a.id || c.actor?.id === a.id);
-            const spot = combatant ? getStat([combatant, a], spotKeys, 3) : null;
+            const isPc = kind === "pc";
+            const isCompanion = kind === "companion";
+            const spot = isPc && combatant ? getStat([combatant, a], spotKeys, 3) : null;
+
             return {
                 actorId: a.id,
+                kind,
                 online,
                 tooltip,
                 img: a.img || "icons/svg/mystery-man.svg",
-                hp: getStat([s], ["resources.hitPoints", "resources.hp", "hitPoints", "hp"]) ?? { text: "—", pct: 0 },
+                hp: isCompanion
+                    ? null
+                    : (getStat([s], ["resources.hitPoints", "resources.hp", "hitPoints", "hp"]) ?? { text: "—", pct: 0 }),
                 stress: getStat([s], ["resources.stress", "stress"]) ?? { text: "—", pct: 0 },
-                armor: getStat([s], ["resources.armorSlots", "resources.armor", "armorSlots", "armor"]) ?? { text: "—", pct: 0 },
-                hope: getStat([s], ["resources.hope", "hope"], 6) ?? { text: "—", pct: 0 },
+                armor: isPc
+                    ? (getStat([s], ["resources.armorSlots", "resources.armor", "armorSlots", "armor"]) ?? { text: "—", pct: 0 })
+                    : null,
+                hope: isPc
+                    ? (getStat([s], ["resources.hope", "hope"], 6) ?? { text: "—", pct: 0 })
+                    : null,
                 spot
             };
         };
 
-        const pcs = game.users
-            .filter((u) => !u.isGM && u.character && (!onlineOnly || u.active))
-            .map((u) => rowFor(u.character, `${u.name} [${u.character.name}]`, u.active));
+        const pcs = [];
+        const assignedCompanionIds = new Set();
+
+        const users = game.users.filter((u) => !u.isGM && u.character && (!onlineOnly || u.active));
+        for (const u of users) {
+            const pc = u.character;
+            pcs.push(rowFor(pc, `${u.name} [${pc.name}]`, u.active, "pc"));
+
+            for (const comp of findCompanionsFor(pc, companionFolder)) {
+                if (assignedCompanionIds.has(comp.id)) continue;
+                assignedCompanionIds.add(comp.id);
+                pcs.push(rowFor(comp, `${comp.name} (${pc.name}’s Companion)`, u.active, "companion"));
+            }
+        }
 
         let npc = null;
         if (showNpcs) {
@@ -94,17 +129,17 @@ const COMPANIONS = "Companions"; // name of the Companions folder (type: 'compan
             const pcIds = new Set(pcs.map((r) => r.actorId));
             const actors = folder
                 ? folder.contents
-                    .filter((a) => (a.type === "character") || (a.type === "adversary") || (a.type === "companion") && !pcIds.has(a.id))
+                    .filter((a) => (a.type === "character" || a.type === "adversary") && !pcIds.has(a.id))
                     .sort((a, b) => a.name.localeCompare(b.name))
                 : [];
             npc = {
                 title: NPC_FOLDER,
-                rows: actors.map((a) => rowFor(a, a.name, undefined)),
+                rows: actors.map((a) => rowFor(a, a.name, undefined, "npc")),
                 note: !folder
                     ? `Actor folder “${NPC_FOLDER}” not found.`
                     : actors.length
                         ? ""
-                        : `No character actors in “${NPC_FOLDER}”.`
+                        : `No character or adversary actors in “${NPC_FOLDER}”.`
             };
         }
 
@@ -115,7 +150,7 @@ const COMPANIONS = "Companions"; // name of the Companions folder (type: 'compan
         const wStyle = colWidth ? `width:${colWidth}px;` : "";
         const sepStyle = sep ? "border-left:2px solid rgba(255,255,255,0.28);padding-left:7px;" : "";
         if (!stat) {
-            return `<td style="padding:${pad};${wStyle}${sepStyle}text-align:center;opacity:0.45;">—</td>`;
+            return `<td style="padding:${pad};${wStyle}${sepStyle}text-align:center;opacity:0.35;">—</td>`;
         }
         return `
   <td style="padding:${pad};${wStyle}${sepStyle}">
@@ -141,19 +176,33 @@ const COMPANIONS = "Companions"; // name of the Companions folder (type: 'compan
 
         const trFor = (r) => {
             const tip = esc(r.tooltip);
-            // In the dialog, dim players who are offline (only visible when "online only" is off)
+            const isComp = r.kind === "companion";
             const dim = !fullWidth && r.online === false ? "opacity:0.5;" : "";
+            const rowBg = isComp ? "background:rgba(255,255,255,0.03);" : "";
+            const rowPad = isComp ? (fullWidth ? "1px 3px" : "2px 5px") : pad;
+            const avatarSize = isComp ? Math.round(imgSize * 0.72) : imgSize;
+
+            const avatarCell = isComp
+                ? `<td style="padding:${rowPad};width:${imgSize + 6}px;" title="${tip}">
+                     <div style="display:flex;align-items:center;justify-content:flex-end;gap:3px;">
+                       <span style="opacity:0.55;font-size:0.9em;line-height:1;">└</span>
+                       <img src="${esc(r.img)}" alt="${tip}" width="${avatarSize}" height="${avatarSize}"
+                            style="width:${avatarSize}px;height:${avatarSize}px;object-fit:cover;border-radius:50%;border:1px solid rgba(255,255,255,0.3);display:block;cursor:help;" />
+                     </div>
+                   </td>`
+                : `<td style="padding:${rowPad};width:${imgSize + 6}px;" title="${tip}">
+                     <img src="${esc(r.img)}" alt="${tip}" width="${avatarSize}" height="${avatarSize}"
+                          style="width:${avatarSize}px;height:${avatarSize}px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,0.3);display:block;cursor:help;" />
+                   </td>`;
+
             return `
-    <tr style="border-bottom:1px solid rgba(255,255,255,0.1);${dim}">
-      <td style="padding:${pad};width:${imgSize + 6}px;" title="${tip}">
-        <img src="${esc(r.img)}" alt="${tip}" width="${imgSize}" height="${imgSize}"
-             style="width:${imgSize}px;height:${imgSize}px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,0.3);display:block;cursor:help;" />
-      </td>
-      ${barCell(r.hp, "#c0392b", pad, colW)}
-      ${barCell(r.stress, "#8e44ad", pad, colW)}
-      ${barCell(r.armor, "#2980b9", pad, colW)}
-      ${barCell(r.hope, "#d4ac0d", pad, colW)}
-      ${includeSpotlight ? barCell(r.spot, "#d35400", pad, colW, true) : ""}
+    <tr style="border-bottom:1px solid rgba(255,255,255,0.1);${dim}${rowBg}">
+      ${avatarCell}
+      ${barCell(r.hp, "#c0392b", rowPad, colW)}
+      ${barCell(r.stress, "#8e44ad", rowPad, colW)}
+      ${barCell(r.armor, "#2980b9", rowPad, colW)}
+      ${barCell(r.hope, "#d4ac0d", rowPad, colW)}
+      ${includeSpotlight ? barCell(r.spot, "#d35400", rowPad, colW, true) : ""}
     </tr>`;
         };
 
@@ -223,9 +272,9 @@ const COMPANIONS = "Companions"; // name of the Companions folder (type: 'compan
           <input type="checkbox" id="dh-online-only" ${onlineOnly ? "checked" : ""} style="margin:0;" />
           Online players only
         </label>
-        <label style="${checkLabel}" title="Show character actors from the “${esc(NPC_FOLDER)}” folder below the players">
+        <label style="${checkLabel}" title="Show actors from the “${esc(NPC_FOLDER)}” folder below the players">
           <input type="checkbox" id="dh-show-npcs" ${showNpcs ? "checked" : ""} style="margin:0;" />
-          NPCs
+          ${esc(NPC_FOLDER)}
         </label>
       </div>
       <button type="button" id="dh-send-chat" style="${smallBtn}">
@@ -243,7 +292,7 @@ const COMPANIONS = "Companions"; // name of the Companions folder (type: 'compan
         const data = collectData();
         trackIds(data);
         const html = renderDialogHtml(data);
-        if (!force && html === lastHtml) return; // nothing visible changed
+        if (!force && html === lastHtml) return;
 
         lastHtml = html;
         wrap.innerHTML = html;
@@ -263,27 +312,28 @@ const COMPANIONS = "Companions"; // name of the Companions folder (type: 'compan
     const registered = [];
     const on = (name, fn) => registered.push([name, Hooks.on(name, fn)]);
 
-    // Character resources; also actors moved into/out of folders while NPCs are shown
     on("updateActor", (actor, changes) => {
         if (trackedActorIds.has(actor.id)) return refreshSoon();
+        if (actor.type === "companion") return refreshSoon();
         if (showNpcs && foundry.utils.hasProperty(changes, "folder")) refreshSoon();
     });
-    // Actors/folders created or deleted (only relevant for the companion list)
-    for (const name of ["createActor", "deleteActor", "createFolder", "updateFolder", "deleteFolder"]) {
+    for (const name of ["createActor", "deleteActor"]) {
+        on(name, (actor) => {
+            if (showNpcs || actor?.type === "companion") refreshSoon();
+        });
+    }
+    for (const name of ["createFolder", "updateFolder", "deleteFolder"]) {
         on(name, () => {
             if (showNpcs) refreshSoon();
         });
     }
-    // Items on shown characters (armor marks etc.)
     for (const name of ["createItem", "updateItem", "deleteItem"]) {
         on(name, (item) => {
             if (trackedActorIds.has(item.parent?.id)) refreshSoon();
         });
     }
-    // Character assignment changes and players connecting / disconnecting
     on("updateUser", () => refreshSoon());
     on("userConnected", () => refreshSoon());
-    // Combat (spotlight tokens come from the combatant)
     for (const name of [
         "createCombat", "updateCombat", "deleteCombat",
         "createCombatant", "updateCombatant", "deleteCombatant"
