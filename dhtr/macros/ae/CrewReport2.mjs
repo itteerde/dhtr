@@ -3,11 +3,12 @@
  *
  *  - Updates live: hooks are registered when the dialog opens and removed when it closes.
  *  - "Online players only" switches between online-only and all players.
+ *  - PCs are sorted alphabetically by character name.
  *  - Companions (type: "companion" in the COMPANIONS folder) appear directly beneath their
  *    partner PC (matched via .system.partner.id), indented with a subtle tree connector,
  *    showing only their Stress bar.
  *  - "NPC Officers" shows a separate section below the players with the Actors found in the
- *    Actor folder named NPC_FOLDER, showing only HP and Stress.
+ *    Actor folder named NPC_FOLDER (sorted alphabetically), showing only HP and Stress.
  *  - Running the macro again while the dialog is open just brings it to the front.
  *
  * img: 'icons/sundries/documents/document-sealed-signatures-red.webp'
@@ -111,7 +112,10 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
         const pcs = [];
         const assignedCompanionIds = new Set();
 
-        const users = game.users.filter((u) => !u.isGM && u.character && (!onlineOnly || u.active));
+        const users = game.users
+            .filter((u) => !u.isGM && u.character && (!onlineOnly || u.active))
+            .sort((a, b) => a.character.name.localeCompare(b.character.name));
+
         for (const u of users) {
             const pc = u.character;
             pcs.push(rowFor(pc, `${u.name} [${pc.name}]`, u.active, "pc"));
