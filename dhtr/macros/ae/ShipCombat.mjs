@@ -1,5 +1,5 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v8
+ * Daggerheart Ship Combat Tracker (DialogV2) - v9
  * GM-Only | Foundry VTT v14
  */
 if (!game.user.isGM) {
@@ -85,18 +85,23 @@ function buildRowsHTML(entries) {
     return entries.map((entry, idx) => {
         const { tokenDoc, actor } = resolveEntryDocuments(entry);
         const activeToken = findActiveSceneToken(entry);
+        const isControlled = Boolean(activeToken?.controlled);
         const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
         const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
         const { value, max } = getActorStress(activeToken?.actor ?? actor);
         const pct = Math.min(100, Math.max(0, Math.round((value / max) * 100)));
 
         const thumbTitle = activeToken
-            ? `${name} — Click to select token on scene`
+            ? `${name} — Click to select (Shift-click to toggle multi-select)`
             : `${name} (Not on current scene)`;
+
+        const selectionStyle = isControlled
+            ? "border:2px solid #ff6400; box-shadow:0 0 6px rgba(255,100,0,0.8);"
+            : "border:1px solid var(--color-border-light-tertiary);";
 
         return `
       <div class="sc-row" data-id="${entry.id ?? idx}" data-index="${idx}" style="display:flex; align-items:center; gap:10px; padding:6px; border-bottom:1px solid var(--color-border-light-tertiary);">
-        <button type="button" class="sc-select-token" data-index="${idx}" title="${thumbTitle}" style="flex:0 0 38px; width:38px; height:38px; padding:0; border-radius:4px; overflow:hidden; cursor:${activeToken ? "pointer" : "not-allowed"}; opacity:${activeToken ? "1" : "0.55"};">
+        <button type="button" class="sc-select-token" data-index="${idx}" title="${thumbTitle}" style="flex:0 0 38px; width:38px; height:38px; padding:0; border-radius:4px; overflow:hidden; cursor:${activeToken ? "pointer" : "not-allowed"}; opacity:${activeToken ? "1" : "0.55"}; ${selectionStyle}">
           <img src="${img}" alt="${name}" style="width:100%; height:100%; object-fit:cover; display:block; pointer-events:none;" />
         </button>
         
@@ -132,6 +137,7 @@ async function openShipCombatDialog() {
     let state = getCombatData();
     let updateHookId = null;
     let sceneHookId = null;
+    let controlHookId = null;
 
     const contentHTML = `
     <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:560px;">
@@ -167,6 +173,21 @@ async function openShipCombatDialog() {
         const refreshUI = () => {
             listEl.innerHTML = buildRowsHTML(state.entries);
             bindRowListeners();
+        };
+
+        const syncSelectionHighlights = () => {
+            listEl.querySelectorAll(".sc-select-token").forEach(btn => {
+                const idx = Number(btn.dataset.index);
+                const entry = state.entries[idx];
+                const activeToken = entry ? findActiveSceneToken(entry) : null;
+                if (activeToken?.controlled) {
+                    btn.style.border = "2px solid #ff6400";
+                    btn.style.boxShadow = "0 0 6px rgba(255,100,0,0.8)";
+                } else {
+                    btn.style.border = "1px solid var(--color-border-light-tertiary)";
+                    btn.style.boxShadow = "none";
+                }
+            });
         };
 
         const syncAndRender = async () => {
@@ -212,7 +233,7 @@ async function openShipCombatDialog() {
         };
 
         const bindRowListeners = () => {
-            // Thumbnail click -> Select token on current scene
+            // Thumbnail click -> Select token (Shift-click toggles multi-select like on canvas)
             listEl.querySelectorAll(".sc-select-token").forEach(btn => {
                 btn.addEventListener("click", (ev) => {
                     const idx = Number(ev.currentTarget.dataset.index);
@@ -223,13 +244,22 @@ async function openShipCombatDialog() {
                         return ui.notifications.warn(`"${entry.name}" does not have an active token on this scene.`);
                     }
 
-                    // Switch to Token layer if GM is currently on another canvas layer
                     if (canvas.tokens && !canvas.tokens.active) {
                         canvas.tokens.activate();
                     }
 
-                    token.control({ releaseOthers: true });
-                    canvas.animatePan({ x: token.center.x, y: token.center.y, duration: 250 });
+                    if (ev.shiftKey) {
+                        if (token.controlled) {
+                            token.release();
+                        } else {
+                            token.control({ releaseOthers: false });
+                        }
+                    } else {
+                        token.control({ releaseOthers: true });
+                        canvas.animatePan({ x: token.center.x, y: token.center.y, duration: 250 });
+                    }
+
+                    syncSelectionHighlights();
                 });
             });
 
@@ -291,9 +321,11 @@ async function openShipCombatDialog() {
             if (isTracked) refreshUI();
         });
 
-        // Re-evaluate thumbnail active/dimmed states if tokens are created/deleted or scene changes
         if (sceneHookId) Hooks.off("canvasReady", sceneHookId);
         sceneHookId = Hooks.on("canvasReady", () => refreshUI());
+
+        if (controlHookId) Hooks.off("controlToken", controlHookId);
+        controlHookId = Hooks.on("controlToken", () => syncSelectionHighlights());
 
         bindRowListeners();
     }, { once: true });
@@ -301,6 +333,7 @@ async function openShipCombatDialog() {
     dialog.addEventListener("close", () => {
         if (updateHookId) Hooks.off("updateActor", updateHookId);
         if (sceneHookId) Hooks.off("canvasReady", sceneHookId);
+        if (controlHookId) Hooks.off("controlToken", controlHookId);
     }, { once: true });
 
     dialog.render({ force: true });
