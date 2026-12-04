@@ -6,10 +6,16 @@
 
 const CONFIG = {
     templateType: "cone", // "cone", "ray", "circle", or "rect"
-    range: 300,            // Distance in scene grid units (e.g. ft / m)
+    range: 300,           // Distance in scene grid units (e.g. ft / m)
     coneAngle: 53,        // Width of cone in degrees (ignored for circle/ray/rect)
-    offsetAngle: 90,       // Relative to token facing: 0 = ahead, 90 = right, 180 = behind, 270 = left
-    fillColor: game.user.color?.toString() ?? "#ff0000"
+    offsetAngle: 90,      // Relative to token facing: 0 = ahead, 90 = right, 180 = behind, 270 = left
+    fillColor: game.user.color?.toString() ?? "#ff0000",
+    displayMeasurements: true, // true = show range and angle labels (like Measured Template mode)
+    // Grid highlighting mode (falls back to smooth vector fill on gridless scenes):
+    // - "grid"     (CONST.REGION_HIGHLIGHT_MODES.GRID): Highlights grid spaces using Measured Template rules
+    // - "coverage" (CONST.REGION_HIGHLIGHT_MODES.COVERAGE): Highlights grid spaces based on shape coverage
+    // - "none"     (CONST.REGION_HIGHLIGHT_MODES.NONE): Smooth geometric vector shape only, no grid snap
+    highlightMode: CONST.REGION_HIGHLIGHT_MODES?.GRID ?? "coverage"
 };
 
 // Foundry's 0° points South (down). Set to 180 for standard top-down tokens drawn facing North (up).
@@ -77,31 +83,27 @@ window._aimingRegionManager.buildShapeData = function (tokenDoc, cfg, changes = 
 
         case "ray": {
             const halfW = gridSize / 2;
-            const corners = [
-                [cx - halfW, cy],
-                [cx + halfW, cy],
-                [cx + halfW, cy + distancePixels],
-                [cx - halfW, cy + distancePixels]
-            ].map(([px, py]) => this.rotatePoint(px, py, cx, cy, rotation));
-
+            const [rx, ry] = this.rotatePoint(cx - halfW, cy, cx, cy, rotation);
             return [{
-                type: "polygon",
-                points: corners.flat()
+                type: "rectangle",
+                x: rx,
+                y: ry,
+                width: gridSize,
+                height: distancePixels,
+                rotation: rotation
             }];
         }
 
         case "rect": {
             const halfW = distancePixels / 2;
-            const corners = [
-                [cx - halfW, cy],
-                [cx + halfW, cy],
-                [cx + halfW, cy + distancePixels],
-                [cx - halfW, cy + distancePixels]
-            ].map(([px, py]) => this.rotatePoint(px, py, cx, cy, rotation));
-
+            const [rx, ry] = this.rotatePoint(cx - halfW, cy, cx, cy, rotation);
             return [{
-                type: "polygon",
-                points: corners.flat()
+                type: "rectangle",
+                x: rx,
+                y: ry,
+                width: distancePixels,
+                height: distancePixels,
+                rotation: rotation
             }];
         }
 
@@ -238,6 +240,8 @@ if (!window._aimingRegionManager.hooksRegistered) {
     const regionData = {
         name: `${token.name} - ${CONFIG.templateType} (${CONFIG.range}${scene.grid.units})`,
         color: CONFIG.fillColor,
+        displayMeasurements: CONFIG.displayMeasurements,
+        highlightMode: CONFIG.highlightMode,
         shapes: window._aimingRegionManager.buildShapeData(tokenDoc, flagData),
         visibility: CONST.REGION_VISIBILITY.ALWAYS,
         flags: {
