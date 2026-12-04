@@ -1,7 +1,7 @@
 /**
  * Pirate Prize Shares – Foundry VTT v14 macro (Daggerheart)
  *
- * Changes vs. the first version:
+ * Changes:
  *  - Payouts are computed per head in integer half-shares, so what is shown,
  *    reported and deducted is always exactly the sum of what each head gets.
  *  - Deduct re-reads the LIVE treasury at click time (no stale numbers).
@@ -10,6 +10,9 @@
  *  - Unknown share values get their own "Custom" option instead of being overwritten.
  *  - ChatMessage uses `author` instead of the removed `user` key.
  *  - Crew rows are drag-and-drop sortable via a dedicated grip handle.
+ *  - "Deduct from Treasury" stays disabled until the report is sent to chat, and
+ *    resets if any value, roster entry, order, or live treasury changes beforehand.
+ *  - Posts a short vamp-style confirmation message to chat upon deduction.
  */
 
 const CONFIG = {
@@ -142,6 +145,7 @@ function computePayout(crew, payoutCoins) {
   });
 
   let payoutCoins = 0;
+  let reportSentForCurrentState = false;
 
   /** Fresh calculation from the LIVE treasury and the current roster. */
   const snapshot = () => {
@@ -311,7 +315,7 @@ function computePayout(crew, payoutCoins) {
       <button type="button" id="dh-btn-chat" style="flex:1; height:30px; font-weight:bold; margin:0;">
         <i class="fas fa-comment-alt"></i> Send Report to Chat
       </button>
-      <button type="button" id="dh-btn-deduct" style="flex:1; height:30px; font-weight:bold; margin:0;">
+      <button type="button" id="dh-btn-deduct" disabled style="flex:1; height:30px; font-weight:bold; margin:0; opacity:0.5;">
         <i class="fas fa-coins"></i> Deduct from Treasury
       </button>
     </div>
@@ -363,29 +367,47 @@ function computePayout(crew, payoutCoins) {
     const statusEl = root.querySelector("#prev-status-msg");
     const deductBtn = root.querySelector("#dh-btn-deduct");
 
+    let isValidPayout = false;
+
     if (snap.remainingTreasuryCoins < 0) {
       remainingEl.innerHTML = `<span style="color:#ef5350; font-weight:bold;">Insufficient Funds!</span>`;
       statusEl.innerHTML = `<span style="color:#ef5350; font-weight:bold;">Payout exceeds treasury by ${formatCoins(Math.abs(snap.remainingTreasuryCoins))}.</span>`;
-      deductBtn.disabled = true;
     } else if (snap.paid <= 0) {
       remainingEl.textContent = `${snap.treasuryCoins.toLocaleString()}c`;
       statusEl.innerHTML = `<span style="opacity:0.8;">Select a payout amount large enough to award at least 1 coin per share.</span>`;
-      deductBtn.disabled = true;
     } else {
       remainingEl.innerHTML = `<span style="color:#66bb6a; font-weight:bold;">${formatCoins(snap.remainingTreasuryCoins)} (${snap.remainingTreasuryCoins.toLocaleString()}c)</span>`;
-      statusEl.innerHTML = "";
-      deductBtn.disabled = false;
+      if (!reportSentForCurrentState && canEdit) {
+        statusEl.innerHTML = `<span style="opacity:0.8;">Send the dividend report to chat before deducting from the treasury.</span>`;
+      } else {
+        statusEl.innerHTML = "";
+      }
+      isValidPayout = true;
     }
 
+    const canDeduct = canEdit && isValidPayout && reportSentForCurrentState;
+    deductBtn.disabled = !canDeduct;
+    deductBtn.style.opacity = canDeduct ? "1" : "0.5";
+
     if (!canEdit) {
-      deductBtn.disabled = true;
       deductBtn.title = "Owner permission on the Party Actor required.";
+    } else if (!isValidPayout) {
+      deductBtn.title = "Enter a valid payout amount first.";
+    } else if (!reportSentForCurrentState) {
+      deductBtn.title = "Send the report to chat first (resets if anything changes).";
+    } else {
+      deductBtn.title = "Deduct this payout from the Party Treasury.";
     }
+  }
+
+  function invalidateReportAndUpdate(root) {
+    reportSentForCurrentState = false;
+    updateCalculations(root);
   }
 
   function rebuildTable(root) {
     root.querySelector("#dh-crew-tbody").innerHTML = renderRosterRows();
-    updateCalculations(root);
+    invalidateReportAndUpdate(root);
   }
 
   const dialog = new DialogV2({
@@ -408,10 +430,10 @@ function computePayout(crew, payoutCoins) {
     ]
   });
 
-  // Keep the treasury display live while the dialog is open.
+  // Keep the treasury display live while the dialog is open; reset report state if treasury shifts.
   const hookId = Hooks.on("updateActor", (actor) => {
     if (actor.id !== party.id) return;
-    updateCalculations(dialog.element);
+    invalidateReportAndUpdate(dialog.element);
   });
   dialog.addEventListener("close", () => Hooks.off("updateActor", hookId));
 
@@ -423,6 +445,7 @@ function computePayout(crew, payoutCoins) {
     const saveBtn = root.querySelector("#dh-save-flags");
     if (!canEdit && saveBtn) {
       saveBtn.disabled = true;
+      saveBtn.style.opacity = "0.5";
       saveBtn.title = "Owner permission on the Party Actor required.";
     }
 
@@ -438,7 +461,7 @@ function computePayout(crew, payoutCoins) {
           coins: Math.max(0, parseInt(root.querySelector("#pay-coins").value) || 0)
         });
         root.querySelector("#pay-total-coins").value = payoutCoins;
-        updateCalculations(root);
+        invalidateReportAndUpdate(root);
       });
     });
 
@@ -450,7 +473,7 @@ function computePayout(crew, payoutCoins) {
       root.querySelector("#pay-bags").value = breakdown.bags;
       root.querySelector("#pay-handfuls").value = breakdown.handfuls;
       root.querySelector("#pay-coins").value = breakdown.coins;
-      updateCalculations(root);
+      invalidateReportAndUpdate(root);
     });
 
     // Quick percentage buttons (read the live treasury)
@@ -459,7 +482,7 @@ function computePayout(crew, payoutCoins) {
         const pct = Number(btn.dataset.pct);
         const treasuryCoins = goldToCoins(party.system?.gold);
         setInputsFromCoins(root, Math.floor(treasuryCoins * pct));
-        updateCalculations(root);
+        invalidateReportAndUpdate(root);
       });
     });
 
@@ -479,7 +502,7 @@ function computePayout(crew, payoutCoins) {
       member.station = stationSelect.options[stationSelect.selectedIndex].text;
       member.count = Math.max(0, parseInt(row.querySelector(".crew-count").value) || 0);
 
-      updateCalculations(root);
+      invalidateReportAndUpdate(root);
     };
 
     tbody?.addEventListener("input", handleRosterChange);
@@ -502,7 +525,6 @@ function computePayout(crew, payoutCoins) {
       });
     };
 
-    // Enable draggable only when grabbing the handle so text inputs remain selectable
     tbody?.addEventListener("pointerdown", (e) => {
       const handle = e.target.closest(".crew-drag-handle");
       const row = e.target.closest("tr");
@@ -647,13 +669,20 @@ function computePayout(crew, payoutCoins) {
         speaker: ChatMessage.getSpeaker({ actor: party }),
         content: chatHtml
       });
-      ui.notifications.info("Dividend report posted to chat.");
+
+      reportSentForCurrentState = true;
+      updateCalculations(root);
+      ui.notifications.info("Dividend report posted to chat. You may now deduct from the treasury.");
     });
 
     // Deduct from Party Actor treasury (always recalculated from the live treasury)
     root.querySelector("#dh-btn-deduct")?.addEventListener("click", async () => {
       if (!canEdit) {
         ui.notifications.warn("You need Owner permissions on the Party Actor.");
+        return;
+      }
+      if (!reportSentForCurrentState) {
+        ui.notifications.warn("Please send the report to chat first.");
         return;
       }
 
@@ -674,7 +703,7 @@ function computePayout(crew, payoutCoins) {
       // The treasury may have changed while the confirm dialog was open: re-read it.
       const live = snapshot();
       if (live.paid <= 0 || live.remainingTreasuryCoins < 0) {
-        updateCalculations(root);
+        invalidateReportAndUpdate(root);
         ui.notifications.error("The treasury changed in the meantime; nothing was deducted. Please check the numbers and try again.");
         return;
       }
@@ -688,8 +717,27 @@ function computePayout(crew, payoutCoins) {
         "system.gold.coins": newGold.coins
       });
 
+      // Post short vamp-style deduction confirmation to chat
+      const vampHtml = `
+      <div class="daggerheart chat-card">
+        <h3 style="border-bottom:1px solid #444; padding-bottom:4px;">🩸 The Ledger Is Settled</h3>
+        <p style="margin:4px 0; font-style:italic; opacity:0.9;">
+          The coffers of <strong>${foundry.utils.escapeHTML(party.name)}</strong> have been bled dry of the crew's due. Every coin accounted for—not a drop spilled.
+        </p>
+        <p style="margin:6px 0 2px; font-size:12px;">
+          <strong>Total Paid Out:</strong> ${formatCoins(live.paid)} (${live.paid.toLocaleString()}c)<br>
+          <strong>Remaining Treasury:</strong> ${formatCoins(live.remainingTreasuryCoins)} (${live.remainingTreasuryCoins.toLocaleString()}c)
+        </p>
+      </div>`;
+
+      await ChatMessage.create({
+        author: game.user.id,
+        speaker: ChatMessage.getSpeaker({ actor: party }),
+        content: vampHtml
+      });
+
       setInputsFromCoins(root, 0);
-      updateCalculations(root);
+      invalidateReportAndUpdate(root);
 
       ui.notifications.info(`Deducted ${formatCoins(live.paid)} from ${party.name}.`);
     });
