@@ -1,5 +1,5 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v16
+ * Daggerheart Ship Combat Tracker (DialogV2) - v17
  * GM-Only | Foundry VTT v14
  */
 
@@ -36,7 +36,7 @@ const saveCombatData = async (data) => {
     await game.settings.set(SETTING_NAMESPACE, SETTING_KEY, data);
 };
 
-// Resolve TokenDocument & Actor for display/stats (works across scenes)
+// Resolve TokenDocument & Actor for display/stats (works across scenes and for unlinked tokens)
 function resolveEntryDocuments(entry) {
     const scene = game.scenes.get(entry.sceneId) ?? canvas.scene;
     const tokenDoc = scene?.tokens?.get(entry.tokenId) ?? null;
@@ -71,10 +71,10 @@ function findActiveSceneToken(entry) {
 function getActorHP(actor) {
     const sys = actor?.system ?? {};
     const hpObj =
+        sys.resources?.hitPoints ??
         sys.hp ??
         sys.resources?.hp ??
         sys.tracks?.hp ??
-        sys.attributes?.hp ??
         { value: 0, max: 6 };
 
     const value = Number(hpObj.value ?? 0);
@@ -266,7 +266,7 @@ function buildRowsHTML(entries) {
           ${name}
         </div>
 
-        <div style="flex:1; display:flex; align-items:center; gap:6px; min-width:85px;" title="HP: ${hp.value} / ${hp.max}">
+        <div style="flex:1; display:flex; align-items:center; gap:6px; min-width:85px;" title="Hit Points: ${hp.value} / ${hp.max}">
           <span style="font-variant-numeric: tabular-nums; white-space:nowrap;">${hp.value} / ${hp.max}</span>
           <div style="flex:1; height:12px; background:rgba(0,0,0,0.35); border-radius:6px; overflow:hidden; border:1px solid rgba(255,255,255,0.15);">
             <div style="width:${hpPct}%; height:100%; background:#c0392b; transition: width 0.2s;"></div>
@@ -352,7 +352,8 @@ function buildChatCardHTML(entries) {
 
 async function openShipCombatDialog() {
     let state = getCombatData();
-    let updateHookId = null;
+    let updateActorHookId = null;
+    let updateTokenHookId = null;
     let sceneHookId = null;
     let controlHookId = null;
     let cleanupFireBg = null;
@@ -665,12 +666,22 @@ async function openShipCombatDialog() {
             });
         });
 
-        if (updateHookId) Hooks.off("updateActor", updateHookId);
-        updateHookId = Hooks.on("updateActor", (actor) => {
+        // Live updates for both linked actors and unlinked synthetic token actors
+        if (updateActorHookId) Hooks.off("updateActor", updateActorHookId);
+        updateActorHookId = Hooks.on("updateActor", (actor) => {
             const isTracked = state.entries.some(e => {
+                if (actor.isToken && actor.token) {
+                    return e.tokenId === actor.token.id;
+                }
                 const resolved = resolveEntryDocuments(e);
                 return resolved.actor?.id === actor.id;
             });
+            if (isTracked) refreshUI();
+        });
+
+        if (updateTokenHookId) Hooks.off("updateToken", updateTokenHookId);
+        updateTokenHookId = Hooks.on("updateToken", (tokenDoc) => {
+            const isTracked = state.entries.some(e => e.tokenId === tokenDoc.id);
             if (isTracked) refreshUI();
         });
 
@@ -684,7 +695,8 @@ async function openShipCombatDialog() {
     }, { once: true });
 
     dialog.addEventListener("close", () => {
-        if (updateHookId) Hooks.off("updateActor", updateHookId);
+        if (updateActorHookId) Hooks.off("updateActor", updateActorHookId);
+        if (updateTokenHookId) Hooks.off("updateToken", updateTokenHookId);
         if (sceneHookId) Hooks.off("canvasReady", sceneHookId);
         if (controlHookId) Hooks.off("controlToken", controlHookId);
         if (cleanupFireBg) cleanupFireBg();
