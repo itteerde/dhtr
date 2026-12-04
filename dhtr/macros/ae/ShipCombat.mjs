@@ -1,7 +1,14 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v11
+ * Daggerheart Ship Combat Tracker (DialogV2) - v12
  * GM-Only | Foundry VTT v14
  */
+
+// ==========================================
+// CONFIGURATION
+// ==========================================
+const CONFIRM_CLEAR = true; // Set to false to disable the confirmation popout on Clear
+// ==========================================
+
 if (!game.user.isGM) {
     return ui.notifications.warn("Only the GM can run the Ship Combat Tracker.");
 }
@@ -384,6 +391,18 @@ async function openShipCombatDialog() {
         });
 
         html.querySelector(".sc-clear-all")?.addEventListener("click", async () => {
+            if (!state.entries.length) return;
+
+            if (CONFIRM_CLEAR) {
+                const confirmed = await DialogV2.confirm({
+                    window: { title: "Clear Ship Combat?" },
+                    content: "<p>Remove all ships and reset saved Fire values?</p>",
+                    yes: { label: "Clear All", icon: "fa-solid fa-broom" },
+                    no: { label: "Cancel", default: true }
+                });
+                if (!confirmed) return;
+            }
+
             state.entries = [];
             await syncAndRender();
         });
