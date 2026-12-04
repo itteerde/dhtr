@@ -43,6 +43,41 @@ const PUNCHLINES = {
         "Drink up, lads—tomorrow we either dine in luxury or swing in the breeze, and I refuse to do either sober.",
         "I once traded a cursed compass for a monkey, a monkey for a sloop, and the sloop for this drink.",
         "Pour another round before the barkeep realizes none of these coins are stamped by a real kingdom."
+    ],
+
+    // --- NEW VAMP & RALLY SUB-CATEGORIES ---
+    "Vamp & Rally — Stalling for Time": [
+        "Hold the line, lads! Keep their eyes on your steel while I work out which way the wind’s blowing—and where we left the powder.",
+        "Make some noise, you sea-dogs! Look terrifying, wave your cutlasses, and pretend this was the plan all along!",
+        "Nobody dies until I finish counting the exits! Give me two minutes of theater and three of sheer stubbornness!",
+        "Dance with ’em, boys! Keep ’em busy—genius takes a moment to percolate, and I am currently brewing a miracle!",
+        "Stretch it out, crew! Every second they spend shouting at us is a second they aren't looking behind them!"
+    ],
+    "Vamp & Rally — Greed & Plunder": [
+        "Look at the gilt on that stern, lads! That’s six months of rum, silk, and bad decisions floating right in front of us!",
+        "Their hold is riding low, their bellies are full, and their hands are soft! Go relieve them of the heavy lifting!",
+        "Do you want to die poor in a ditch, or retire rich enough to buy the magistrate who tried to hang you? Haul away!",
+        "Every splinter between you and that galleon is paid for in Spanish silver! Break through and collect your wages!",
+        "I smell bullion, fine brandy, and a captain who doesn’t know how to use his cannons! Who wants first pick of the chest?!"
+    ],
+    "Vamp & Rally — Defiance & Sheer Spite": [
+        "They brought three ships because one wasn't brave enough! Let’s show them what a proper mistake looks like!",
+        "The gallows have been waiting ten years for us, lads—I say we keep the hangman waiting a little longer!",
+        "We’re outnumbered, outgunned, and downwind. Frankly, it’s the only way to keep things interesting! To the guns!",
+        "If the sea wants us, she’ll have to pry us off this deck with a crowbar! Show ’em your teeth!",
+        "They think we’re cornered! Good! Now we don't have to waste time aiming—fire in every direction!"
+    ],
+    "Vamp & Rally — Glory & Infamy": [
+        "Sing loud enough to wake the drowned, boys! By sundown, every port from here to Tortuga will know who took this prize!",
+        "Today we write a verse they’ll be too scared to sing in church! Make it a loud one!",
+        "Remember this wind, lads! When they tell stories about the madmen who sailed into hell and came out with the devil’s purse, they’re talking about us!",
+        "Stand tall on those ratlines! If we’re going to ruin the Navy’s afternoon, let’s have the decency to look magnificent doing it!"
+    ],
+    "Vamp & Rally — Dirty Work & Panic Control": [
+        "Stop gawking at the fire and grab a bucket! You can panic on your own time once we’re afloat!",
+        "Heave, you bilge-rats! Put your backs into it before I personally introduce your ribs to a belaying pin!",
+        "It’s just a little water, a lot of smoke, and several men trying to kill us—nothing you haven't survived before breakfast! Move!",
+        "Patch that hull or learn to breathe through your ears! Double time on the pumps, now!"
     ]
 };
 
@@ -61,7 +96,7 @@ for (const [cat, lines] of Object.entries(PUNCHLINES)) {
 }
 
 const content = `
-<div style="display:flex;flex-direction:column;gap:8px;min-width:400px;">
+<div style="display:flex;flex-direction:column;gap:8px;min-width:420px;">
   <div><strong>Speaking as:</strong> <span style="color:var(--color-text-hyperlink);">${speakerName}</span></div>
   <select id="p-sel" style="width:100%;">${opts}</select>
   <textarea id="p-txt" rows="4" style="width:100%;resize:vertical;">${first}</textarea>
