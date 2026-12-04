@@ -197,7 +197,7 @@ async function openShipCombatDialog() {
     let controlHookId = null;
 
     const contentHTML = `
-    <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:560px;">
+    <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:560px;transform: scaleX(-1);transform: scaleY(-1);">
       <div style="display:flex; gap:6px; justify-content:space-between; padding-bottom:6px; border-bottom:1px solid var(--color-border-light-primary);">
         <div style="display:flex; gap:6px;">
           <button type="button" class="sc-add-selected"><i class="fa-solid fa-object-group"></i> Add Selected</button>
