@@ -1,5 +1,5 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v9
+ * Daggerheart Ship Combat Tracker (DialogV2) - v10
  * GM-Only | Foundry VTT v14
  */
 if (!game.user.isGM) {
@@ -73,14 +73,23 @@ function getActorStress(actor) {
     return { value, max };
 }
 
+function applyFireOp(current, op) {
+    const val = Number(current) || 0;
+    if (op === "half") return Math.floor(val / 2);
+    if (op === "dec") return Math.max(0, val - 1);
+    if (op === "inc") return val + 1;
+    if (op === "double") return val * 2;
+    return val;
+}
+
+const MATH_BTN_STYLE = "flex:0 0 26px; height:26px; padding:0; display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:bold;";
+
 function buildRowsHTML(entries) {
     if (!entries.length) {
         return `<div class="sc-empty" style="text-align:center; padding: 20px; opacity: 0.7;">
       No ships in tracker. Select or target tokens on the scene and click Add above.
     </div>`;
     }
-
-    const mathBtnStyle = "flex:0 0 26px; height:26px; padding:0; display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:bold;";
 
     return entries.map((entry, idx) => {
         const { tokenDoc, actor } = resolveEntryDocuments(entry);
@@ -117,12 +126,12 @@ function buildRowsHTML(entries) {
         </div>
 
         <div style="display:flex; align-items:center; gap:3px;" title="Fire">
-          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="half" title="Halve Fire (÷2)" style="${mathBtnStyle}">÷2</button>
-          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="dec" title="Decrease Fire (−1)" style="${mathBtnStyle}">−1</button>
+          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="half" title="Halve Fire (÷2)" style="${MATH_BTN_STYLE}">÷2</button>
+          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="dec" title="Decrease Fire (−1)" style="${MATH_BTN_STYLE}">−1</button>
           <i class="fa-solid fa-fire" style="color:#e67e22; margin:0 2px;"></i>
           <input type="number" class="sc-fire-input" data-index="${idx}" value="${entry.fire ?? 0}" min="0" style="width:46px; text-align:center;" />
-          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="inc" title="Increase Fire (+1)" style="${mathBtnStyle}">+1</button>
-          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="double" title="Double Fire (×2)" style="${mathBtnStyle}">×2</button>
+          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="inc" title="Increase Fire (+1)" style="${MATH_BTN_STYLE}">+1</button>
+          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="double" title="Double Fire (×2)" style="${MATH_BTN_STYLE}">×2</button>
         </div>
 
         <button type="button" class="sc-remove-btn" data-index="${idx}" title="Remove" style="flex:0 0 28px; height:28px; padding:0;">
@@ -148,8 +157,25 @@ async function openShipCombatDialog() {
         </div>
         <button type="button" class="sc-clear-all" style="color:#e74c3c;"><i class="fa-solid fa-broom"></i> Clear</button>
       </div>
+
       <div class="sc-list" style="max-height:400px; overflow-y:auto;">
         ${buildRowsHTML(state.entries)}
+      </div>
+
+      <div class="sc-bulk-bar" style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 6px 2px 6px; margin-top:2px; border-top:1px solid var(--color-border-light-primary);">
+        <div style="display:flex; align-items:center; gap:6px;">
+          <button type="button" class="sc-select-all" title="Select all tracked ships on current scene"><i class="fa-solid fa-check-double"></i> Select All</button>
+          <button type="button" class="sc-deselect-all" title="Deselect all tokens on scene"><i class="fa-regular fa-square"></i> Deselect All</button>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:3px; padding-right:38px;" title="Apply Fire math to all currently selected ships">
+          <span style="font-size:12px; opacity:0.8; margin-right:4px;">Selected:</span>
+          <button type="button" class="sc-bulk-fire-mod" data-op="half" title="Halve Fire on selected (÷2)" style="${MATH_BTN_STYLE}">÷2</button>
+          <button type="button" class="sc-bulk-fire-mod" data-op="dec" title="Decrease Fire on selected (−1)" style="${MATH_BTN_STYLE}">−1</button>
+          <i class="fa-solid fa-fire" style="color:#e67e22; margin:0 6px;"></i>
+          <button type="button" class="sc-bulk-fire-mod" data-op="inc" title="Increase Fire on selected (+1)" style="${MATH_BTN_STYLE}">+1</button>
+          <button type="button" class="sc-bulk-fire-mod" data-op="double" title="Double Fire on selected (×2)" style="${MATH_BTN_STYLE}">×2</button>
+        </div>
       </div>
     </div>
   `;
@@ -276,16 +302,11 @@ async function openShipCombatDialog() {
                 btn.addEventListener("click", async (ev) => {
                     const idx = Number(ev.currentTarget.dataset.index);
                     const op = ev.currentTarget.dataset.op;
-                    let current = Number(state.entries[idx].fire) || 0;
+                    const updated = applyFireOp(state.entries[idx].fire, op);
 
-                    if (op === "half") current = Math.floor(current / 2);
-                    else if (op === "dec") current = Math.max(0, current - 1);
-                    else if (op === "inc") current = current + 1;
-                    else if (op === "double") current = current * 2;
-
-                    state.entries[idx].fire = current;
+                    state.entries[idx].fire = updated;
                     const input = listEl.querySelector(`.sc-fire-input[data-index="${idx}"]`);
-                    if (input) input.value = current;
+                    if (input) input.value = updated;
                     await saveCombatData(state);
                 });
             });
@@ -299,6 +320,7 @@ async function openShipCombatDialog() {
             });
         };
 
+        // Top toolbar listeners
         html.querySelector(".sc-add-selected")?.addEventListener("click", () => {
             addSceneTokens(canvas.tokens?.controlled ?? []);
         });
@@ -310,6 +332,55 @@ async function openShipCombatDialog() {
         html.querySelector(".sc-clear-all")?.addEventListener("click", async () => {
             state.entries = [];
             await syncAndRender();
+        });
+
+        // Bottom bulk selection & fire math listeners
+        html.querySelector(".sc-select-all")?.addEventListener("click", () => {
+            if (!canvas?.tokens) return ui.notifications.warn("No active scene found.");
+            if (!canvas.tokens.active) canvas.tokens.activate();
+
+            canvas.tokens.releaseAll();
+            let selectedCount = 0;
+            for (const entry of state.entries) {
+                const token = findActiveSceneToken(entry);
+                if (token) {
+                    token.control({ releaseOthers: false });
+                    selectedCount++;
+                }
+            }
+            if (!selectedCount) {
+                ui.notifications.info("None of the tracked ships have tokens on the current scene.");
+            }
+            syncSelectionHighlights();
+        });
+
+        html.querySelector(".sc-deselect-all")?.addEventListener("click", () => {
+            canvas?.tokens?.releaseAll();
+            syncSelectionHighlights();
+        });
+
+        html.querySelectorAll(".sc-bulk-fire-mod").forEach(btn => {
+            btn.addEventListener("click", async (ev) => {
+                const op = ev.currentTarget.dataset.op;
+                let modifiedCount = 0;
+
+                state.entries.forEach((entry, idx) => {
+                    const token = findActiveSceneToken(entry);
+                    if (token?.controlled) {
+                        const updated = applyFireOp(entry.fire, op);
+                        entry.fire = updated;
+                        const input = listEl.querySelector(`.sc-fire-input[data-index="${idx}"]`);
+                        if (input) input.value = updated;
+                        modifiedCount++;
+                    }
+                });
+
+                if (modifiedCount > 0) {
+                    await saveCombatData(state);
+                } else {
+                    ui.notifications.info("No tracked ships are currently selected on the scene.");
+                }
+            });
         });
 
         if (updateHookId) Hooks.off("updateActor", updateHookId);
