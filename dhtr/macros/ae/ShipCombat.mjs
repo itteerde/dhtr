@@ -1,5 +1,5 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v18
+ * Daggerheart Ship Combat Tracker (DialogV2) - v19
  * GM-Only | Foundry VTT v14
  */
 
@@ -357,6 +357,51 @@ function buildChatCardHTML(entries) {
   `;
 }
 
+function buildExplodedChatTableHTML(explodedEntries) {
+    const tableRows = explodedEntries.map(entry => {
+        const { tokenDoc, actor } = resolveEntryDocuments(entry);
+        const activeToken = findActiveSceneToken(entry);
+        const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
+        const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
+
+        return `
+      <tr style="border-bottom:1px solid rgba(139, 0, 0, 0.35);">
+        <td style="padding:4px 6px; display:flex; align-items:center; gap:6px; font-weight:bold;">
+          <img src="${img}" style="width:22px; height:22px; object-fit:cover; border-radius:3px; border:1px solid #8b0000;" />
+          <span>${name}</span>
+        </td>
+        <td style="padding:4px 6px; text-align:right; font-weight:bold; color:#ff3b3b; text-transform:uppercase; letter-spacing:0.5px;">
+          <i class="fa-solid fa-burst"></i> Exploded
+        </td>
+      </tr>
+    `;
+    }).join("");
+
+    return `
+    <div class="daggerheart-vamp-explosions-card" style="border:1px solid #7a0019; border-radius:5px; overflow:hidden; background:linear-gradient(180deg, rgba(60, 0, 15, 0.92), rgba(20, 4, 8, 0.95)); color:#f3e6e8; font-size:12px;">
+      <div style="padding:6px 8px; background:linear-gradient(90deg, #4a0010, #80001c); border-bottom:1px solid #a30024;">
+        <div style="font-weight:bold; font-size:13px; letter-spacing:0.6px; color:#ffccd5; text-transform:uppercase;">
+          <i class="fa-solid fa-fangs"></i><i class="fa-solid fa-skull-crossbones"></i> Feast of Splinters &amp; Ash
+        </div>
+        <div style="font-size:10px; font-style:italic; color:#e0a8b3; margin-top:2px;">
+          "How sweet the scent of burning timber and boiling blood upon the dark tide..."
+        </div>
+      </div>
+      <table style="width:100%; border-collapse:collapse; margin:0; background:transparent;">
+        <thead>
+          <tr style="background:rgba(128, 0, 28, 0.35); border-bottom:1px solid rgba(255, 77, 109, 0.3); font-size:11px; color:#ffb3c1;">
+            <th style="padding:4px 6px; text-align:left;">Vessel</th>
+            <th style="padding:4px 6px; text-align:right;">Fate</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${tableRows}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
 async function openShipCombatDialog() {
     let state = getCombatData();
     let updateActorHookId = null;
@@ -408,13 +453,21 @@ async function openShipCombatDialog() {
       </div>
 
       <div class="sc-explosions-bar" style="display:flex; flex-direction:column; gap:6px; padding:6px 6px 2px 6px; border-top:1px solid var(--color-border-light-primary);">
-        <button type="button" class="sc-roll-explosions" style="width:100%; font-weight:bold; color:#ff6b6b;" title="Roll 1d6 + Fire vs Max HP for all selected ships">
-          <i class="fa-solid fa-burst"></i> Explosions!
-        </button>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <button type="button" class="sc-roll-explosions" style="flex:1; font-weight:bold; color:#ff6b6b;" title="Roll 1d6 + Fire vs Max HP for all selected ships">
+            <i class="fa-solid fa-burst"></i> Explosions!
+          </button>
+          <button type="button" class="sc-post-explosions-chat" style="flex:0 0 auto; font-weight:bold; color:#ff8fa3;" title="Post exploded vessels table to chat">
+            <i class="fa-solid fa-skull-crossbones"></i> Post Exploded
+          </button>
+        </div>
 
         <details class="sc-explosion-log-wrap" style="border:1px solid var(--color-border-light-tertiary); border-radius:4px; background:rgba(0,0,0,0.45); padding:4px 8px;">
-          <summary class="sc-explosion-log-summary" style="cursor:pointer; user-select:none; font-family:monospace; font-size:11px; opacity:0.85;">
-            <i class="fa-solid fa-terminal"></i> Explosion Log (0)
+          <summary style="display:flex; align-items:center; justify-content:space-between; cursor:pointer; user-select:none; font-family:monospace; font-size:11px; opacity:0.9;">
+            <span class="sc-explosion-log-label"><i class="fa-solid fa-terminal"></i> Explosion Log (0)</span>
+            <button type="button" class="sc-clear-explosion-log" title="Empty Explosion Log" style="flex:0 0 22px; width:22px; height:22px; padding:0; display:inline-flex; align-items:center; justify-content:center; font-size:11px;">
+              <i class="fa-solid fa-trash"></i>
+            </button>
           </summary>
           <pre class="sc-explosion-log" style="margin:6px 0 2px 0; padding:6px; max-height:150px; overflow:auto; font-family:monospace; font-size:11px; line-height:1.45; background:rgba(0,0,0,0.55); border-radius:3px; white-space:pre;">No explosion checks rolled yet.</pre>
         </details>
@@ -438,7 +491,7 @@ async function openShipCombatDialog() {
         const html = dialog.element;
         const listEl = html.querySelector(".sc-list");
         const logPreEl = html.querySelector(".sc-explosion-log");
-        const logSummaryEl = html.querySelector(".sc-explosion-log-summary");
+        const logLabelEl = html.querySelector(".sc-explosion-log-label");
 
         if (ENABLE_FIRE_BG) {
             cleanupFireBg = attachFireBackground(html);
@@ -473,6 +526,43 @@ async function openShipCombatDialog() {
             const { actor } = resolveEntryDocuments(entry);
             const activeToken = findActiveSceneToken(entry);
             return getActorStress(activeToken?.actor ?? actor).value;
+        };
+
+        const renderExplosionLog = () => {
+            const rollRecords = explosionLogEntries.filter(item => item.type === "roll");
+            if (logLabelEl) {
+                logLabelEl.innerHTML = `<i class="fa-solid fa-terminal"></i> Explosion Log (${rollRecords.length})`;
+            }
+            if (!logPreEl) return;
+
+            if (!explosionLogEntries.length) {
+                logPreEl.textContent = "No explosion checks rolled yet.";
+                return;
+            }
+
+            const namePad = Math.max(...rollRecords.map(r => r.name.length), 8);
+            const firePad = Math.max(...rollRecords.map(r => String(r.fire).length), 1);
+            const totalPad = Math.max(...rollRecords.map(r => String(r.total).length), 2);
+            const maxHpPad = Math.max(...rollRecords.map(r => String(r.maxHP).length), 2);
+
+            const sampleLineLength = `[00:00:00] ${"".padEnd(namePad)} | 1d6: 0 + Fire: ${"".padStart(firePad)} = ${"".padStart(totalPad)} vs Max HP: ${"".padStart(maxHpPad)} -> EXPLODED!`.length;
+
+            const formattedLines = explosionLogEntries.map((item, i) => {
+                if (item.type === "separator") {
+                    const header = `=== Explosion Check [${item.timestamp}] (${item.count} selected) `;
+                    const line = header.padEnd(Math.max(sampleLineLength, header.length + 4), "=");
+                    return i === 0 ? line : `\n${line}`;
+                }
+                const paddedName = item.name.padEnd(namePad, " ");
+                const paddedFire = String(item.fire).padStart(firePad, " ");
+                const paddedTotal = String(item.total).padStart(totalPad, " ");
+                const paddedMaxHp = String(item.maxHP).padStart(maxHpPad, " ");
+                const outcome = item.exploded ? "EXPLODED!" : "fine";
+                return `[${item.timestamp}] ${paddedName} | 1d6: ${item.die} + Fire: ${paddedFire} = ${paddedTotal} vs Max HP: ${paddedMaxHp} -> ${outcome}`;
+            });
+
+            logPreEl.textContent = formattedLines.join("\n");
+            logPreEl.scrollTop = logPreEl.scrollHeight;
         };
 
         const addSceneTokens = async (tokens) => {
@@ -705,7 +795,7 @@ async function openShipCombatDialog() {
             }
 
             const timestamp = new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-            const batchRecords = [];
+            explosionLogEntries.push({ type: "separator", timestamp, count: selectedItems.length });
 
             for (const { entry, token } of selectedItems) {
                 const { tokenDoc, actor } = resolveEntryDocuments(entry);
@@ -720,34 +810,31 @@ async function openShipCombatDialog() {
                 const exploded = total >= maxHP;
 
                 entry.exploded = exploded;
-                batchRecords.push({ timestamp, name, die, fire, total, maxHP, exploded });
+                explosionLogEntries.push({ type: "roll", timestamp, name, die, fire, total, maxHP, exploded });
             }
 
-            // Compute padding across all logged records so columns align cleanly
-            explosionLogEntries.push(...batchRecords);
-            const namePad = Math.max(...explosionLogEntries.map(r => r.name.length), 8);
-            const firePad = Math.max(...explosionLogEntries.map(r => String(r.fire).length), 1);
-            const totalPad = Math.max(...explosionLogEntries.map(r => String(r.total).length), 2);
-            const maxHpPad = Math.max(...explosionLogEntries.map(r => String(r.maxHP).length), 2);
-
-            const formattedLines = explosionLogEntries.map(r => {
-                const paddedName = r.name.padEnd(namePad, " ");
-                const paddedFire = String(r.fire).padStart(firePad, " ");
-                const paddedTotal = String(r.total).padStart(totalPad, " ");
-                const paddedMaxHp = String(r.maxHP).padStart(maxHpPad, " ");
-                const outcome = r.exploded ? "EXPLODED!" : "fine";
-                return `[${r.timestamp}] ${paddedName} | 1d6: ${r.die} + Fire: ${paddedFire} = ${paddedTotal} vs Max HP: ${paddedMaxHp} -> ${outcome}`;
-            });
-
-            if (logPreEl) {
-                logPreEl.textContent = formattedLines.join("\n");
-                logPreEl.scrollTop = logPreEl.scrollHeight;
-            }
-            if (logSummaryEl) {
-                logSummaryEl.innerHTML = `<i class="fa-solid fa-terminal"></i> Explosion Log (${explosionLogEntries.length})`;
-            }
-
+            renderExplosionLog();
             await syncAndRender();
+        });
+
+        // Post exploded entries to chat with mean vamp header
+        html.querySelector(".sc-post-explosions-chat")?.addEventListener("click", async () => {
+            const explodedEntries = state.entries.filter(e => Boolean(e.exploded));
+            if (!explodedEntries.length) {
+                return ui.notifications.info("No ships have exploded yet.");
+            }
+            await ChatMessage.create({
+                speaker: { alias: "Lord of the Crimson Tide" },
+                content: buildExplodedChatTableHTML(explodedEntries)
+            });
+        });
+
+        // Trash button to clear the explosion log without toggling <details>
+        html.querySelector(".sc-clear-explosion-log")?.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            explosionLogEntries = [];
+            renderExplosionLog();
         });
 
         // Live updates for both linked actors and unlinked synthetic token actors
