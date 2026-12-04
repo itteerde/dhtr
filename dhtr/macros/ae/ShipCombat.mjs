@@ -1,0 +1,224 @@
+/**
+ * Daggerheart Ship Combat Tracker (DialogV2) - v6
+ * GM-Only | Foundry VTT v14 (Uses native ApplicationV2 render event)
+ */
+if (!game.user.isGM) {
+    return ui.notifications.warn("Only the GM can run the Ship Combat Tracker.");
+}
+
+const { DialogV2 } = foundry.applications.api;
+
+const SETTING_NAMESPACE = "world";
+const SETTING_KEY = "ShipCombat";
+
+if (!game.settings.settings.has(`${SETTING_NAMESPACE}.${SETTING_KEY}`)) {
+    game.settings.register(SETTING_NAMESPACE, SETTING_KEY, {
+        name: "Ship Combat Tracker Data",
+        scope: "world",
+        config: false,
+        type: Object,
+        default: { entries: [] }
+    });
+}
+
+const getCombatData = () =>
+    foundry.utils.deepClone(game.settings.get(SETTING_NAMESPACE, SETTING_KEY)) || { entries: [] };
+
+const saveCombatData = async (data) => {
+    await game.settings.set(SETTING_NAMESPACE, SETTING_KEY, data);
+};
+
+function resolveEntryDocuments(entry) {
+    const scene = game.scenes.get(entry.sceneId) ?? canvas.scene;
+    const tokenDoc = scene?.tokens?.get(entry.tokenId) ?? null;
+    const actor = tokenDoc?.actor ?? game.actors.get(entry.actorId) ?? null;
+    return { tokenDoc, actor };
+}
+
+function getActorStress(actor) {
+    const sys = actor?.system ?? {};
+    const stressObj =
+        sys.stress ??
+        sys.resources?.stress ??
+        sys.tracks?.stress ??
+        { value: 0, max: 6 };
+
+    const value = Number(stressObj.value ?? 0);
+    const max = Number(stressObj.max ?? 6) || 1;
+    return { value, max };
+}
+
+function buildRowsHTML(entries) {
+    if (!entries.length) {
+        return `<div class="sc-empty" style="text-align:center; padding: 20px; opacity: 0.7;">
+      No ships in tracker. Select or target tokens on the scene and click Add above.
+    </div>`;
+    }
+
+    return entries.map((entry, idx) => {
+        const { tokenDoc, actor } = resolveEntryDocuments(entry);
+        const name = tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
+        const img = tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
+        const { value, max } = getActorStress(actor);
+        const pct = Math.min(100, Math.max(0, Math.round((value / max) * 100)));
+
+        return `
+      <div class="sc-row" data-index="${idx}" style="display:flex; align-items:center; gap:10px; padding:6px; border-bottom:1px solid var(--color-border-light-tertiary);">
+        <img src="${img}" title="${name}" style="width:36px; height:36px; object-fit:cover; border-radius:4px; flex:0 0 36px;" />
+        
+        <div style="flex:1; min-width:100px; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">
+          ${name}
+        </div>
+
+        <div style="flex:1.4; display:flex; align-items:center; gap:8px;" title="Stress: ${value} / ${max}">
+          <span style="font-variant-numeric: tabular-nums; white-space:nowrap;">${value} / ${max}</span>
+          <div style="flex:1; height:12px; background:rgba(0,0,0,0.35); border-radius:6px; overflow:hidden; border:1px solid rgba(255,255,255,0.15);">
+            <div style="width:${pct}%; height:100%; background:#9b59b6; transition: width 0.2s;"></div>
+          </div>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:4px;" title="Fire">
+          <i class="fa-solid fa-fire" style="color:#e67e22;"></i>
+          <input type="number" class="sc-fire-input" data-index="${idx}" value="${entry.fire ?? 0}" min="0" style="width:52px; text-align:center;" />
+        </div>
+
+        <button type="button" class="sc-remove-btn" data-index="${idx}" title="Remove" style="flex:0 0 28px; padding:0;">
+          <i class="fa-solid fa-trash"></i>
+        </button>
+      </div>
+    `;
+    }).join("");
+}
+
+async function openShipCombatDialog() {
+    let state = getCombatData();
+    let updateHookId = null;
+
+    const contentHTML = `
+    <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:460px;">
+      <div style="display:flex; gap:6px; justify-content:space-between; padding-bottom:6px; border-bottom:1px solid var(--color-border-light-primary);">
+        <div style="display:flex; gap:6px;">
+          <button type="button" class="sc-add-selected"><i class="fa-solid fa-object-group"></i> Add Selected</button>
+          <button type="button" class="sc-add-targeted"><i class="fa-solid fa-crosshairs"></i> Add Targeted</button>
+        </div>
+        <button type="button" class="sc-clear-all" style="color:#e74c3c;"><i class="fa-solid fa-broom"></i> Clear</button>
+      </div>
+      <div class="sc-list" style="max-height:400px; overflow-y:auto;">
+        ${buildRowsHTML(state.entries)}
+      </div>
+    </div>
+  `;
+
+    const dialog = new DialogV2({
+        window: { title: "Daggerheart — Ship Combat", resizable: true },
+        content: contentHTML,
+        buttons: [
+            {
+                action: "close",
+                label: "Close",
+                default: true
+            }
+        ]
+    });
+
+    // Official ApplicationV2 / DialogV2 render lifecycle listener
+    dialog.addEventListener("render", () => {
+        const html = dialog.element;
+        const listEl = html.querySelector(".sc-list");
+
+        const refreshUI = () => {
+            listEl.innerHTML = buildRowsHTML(state.entries);
+            bindRowListeners();
+        };
+
+        const syncAndRender = async () => {
+            await saveCombatData(state);
+            refreshUI();
+        };
+
+        const addSceneTokens = async (tokens) => {
+            if (!canvas?.scene) return ui.notifications.warn("No active scene found.");
+            if (!tokens.length) return ui.notifications.info("No tokens selected or targeted on the scene.");
+
+            let added = 0;
+            for (const t of tokens) {
+                if (!t.actor) {
+                    ui.notifications.warn(`Token "${t.name}" has no linked Actor and was skipped.`);
+                    continue;
+                }
+                const isLinked = t.document.actorLink;
+                const exists = state.entries.some(e =>
+                    isLinked
+                        ? e.actorId === t.actor.id
+                        : e.tokenId === t.id && e.sceneId === canvas.scene.id
+                );
+
+                if (!exists) {
+                    state.entries.push({
+                        sceneId: canvas.scene.id,
+                        tokenId: t.id,
+                        actorId: t.actor.id,
+                        name: t.name,
+                        fire: 0
+                    });
+                    added++;
+                }
+            }
+            if (added > 0) {
+                await syncAndRender();
+            } else {
+                ui.notifications.info("Selected/targeted tokens are already in the list.");
+            }
+        };
+
+        const bindRowListeners = () => {
+            listEl.querySelectorAll(".sc-fire-input").forEach(input => {
+                input.addEventListener("change", async (ev) => {
+                    const idx = Number(ev.currentTarget.dataset.index);
+                    state.entries[idx].fire = Number(ev.currentTarget.value) || 0;
+                    await saveCombatData(state);
+                });
+            });
+
+            listEl.querySelectorAll(".sc-remove-btn").forEach(btn => {
+                btn.addEventListener("click", async (ev) => {
+                    const idx = Number(ev.currentTarget.dataset.index);
+                    state.entries.splice(idx, 1);
+                    await syncAndRender();
+                });
+            });
+        };
+
+        html.querySelector(".sc-add-selected")?.addEventListener("click", () => {
+            addSceneTokens(canvas.tokens?.controlled ?? []);
+        });
+
+        html.querySelector(".sc-add-targeted")?.addEventListener("click", () => {
+            addSceneTokens(Array.from(game.user.targets ?? []));
+        });
+
+        html.querySelector(".sc-clear-all")?.addEventListener("click", async () => {
+            state.entries = [];
+            await syncAndRender();
+        });
+
+        if (updateHookId) Hooks.off("updateActor", updateHookId);
+        updateHookId = Hooks.on("updateActor", (actor) => {
+            const isTracked = state.entries.some(e => {
+                const resolved = resolveEntryDocuments(e);
+                return resolved.actor?.id === actor.id;
+            });
+            if (isTracked) refreshUI();
+        });
+
+        bindRowListeners();
+    }, { once: true });
+
+    dialog.addEventListener("close", () => {
+        if (updateHookId) Hooks.off("updateActor", updateHookId);
+    }, { once: true });
+
+    dialog.render({ force: true });
+}
+
+openShipCombatDialog();
