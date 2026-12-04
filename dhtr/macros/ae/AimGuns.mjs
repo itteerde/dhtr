@@ -8,12 +8,12 @@ const CONFIG = {
     templateType: "cone", // "cone", "ray", "circle", or "rect"
     range: 300,            // Distance in scene grid units (e.g. ft / m)
     coneAngle: 53,        // Width of cone in degrees (ignored for circle/ray/rect)
-    offsetAngle: 0,       // Relative to token facing: 0 = ahead, 90 = right, 180 = behind, 270 = left
+    offsetAngle: 90,       // Relative to token facing: 0 = ahead, 90 = right, 180 = behind, 270 = left
     fillColor: game.user.color?.toString() ?? "#ff0000"
 };
 
-// Set to 180 if your token artwork faces UP (North) instead of Foundry's default DOWN (South)
-const ARTWORK_FACING_OFFSET = 0;
+// Foundry's 0° points South (down). Set to 180 for standard top-down tokens drawn facing North (up).
+const ARTWORK_FACING_OFFSET = 90;
 
 // ============================================================================
 // 1. Singleton Hook Manager (Self-contained in macro)
