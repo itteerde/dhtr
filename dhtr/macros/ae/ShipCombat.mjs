@@ -1,12 +1,13 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v12
+ * Daggerheart Ship Combat Tracker (DialogV2) - v13
  * GM-Only | Foundry VTT v14
  */
 
 // ==========================================
 // CONFIGURATION
 // ==========================================
-const CONFIRM_CLEAR = true; // Set to false to disable the confirmation popout on Clear
+const CONFIRM_CLEAR = true;  // Set to false to disable the confirmation popout on Clear
+const ENABLE_FIRE_BG = true; // Tech-demo: animated fire & embers background behind dialog
 // ==========================================
 
 if (!game.user.isGM) {
@@ -87,6 +88,120 @@ function applyFireOp(current, op) {
     if (op === "inc") return val + 1;
     if (op === "double") return val * 2;
     return val;
+}
+
+// Procedural Fire & Ember Canvas Background (Tech-Demo)
+function attachFireBackground(dialogEl) {
+    const host = dialogEl.querySelector(".window-content") ?? dialogEl;
+    if (getComputedStyle(host).position === "static") {
+        host.style.position = "relative";
+    }
+
+    const canvasEl = document.createElement("canvas");
+    canvasEl.className = "sc-fire-bg-canvas";
+    canvasEl.style.cssText =
+        "position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:0; opacity:0.55; border-radius:inherit;";
+
+    // Ensure foreground content stays above the canvas
+    Array.from(host.children).forEach(child => {
+        if (getComputedStyle(child).position === "static") {
+            child.style.position = "relative";
+        }
+        child.style.zIndex = "1";
+    });
+
+    host.prepend(canvasEl);
+
+    const ctx = canvasEl.getContext("2d");
+    let animFrameId = null;
+    let particles = [];
+
+    const resize = () => {
+        const rect = host.getBoundingClientRect();
+        canvasEl.width = Math.max(1, Math.floor(rect.width));
+        canvasEl.height = Math.max(1, Math.floor(rect.height));
+    };
+    resize();
+
+    const spawnParticle = (w, h, startRandomY = false) => {
+        const isEmber = Math.random() < 0.35;
+        return {
+            x: Math.random() * w,
+            y: startRandomY ? Math.random() * h : h + Math.random() * 20,
+            vx: (Math.random() - 0.5) * (isEmber ? 0.9 : 0.4),
+            vy: -(isEmber ? 1.2 + Math.random() * 1.8 : 0.7 + Math.random() * 1.2),
+            size: isEmber ? 1.5 + Math.random() * 2.5 : 14 + Math.random() * 26,
+            life: 0,
+            maxLife: isEmber ? 90 + Math.random() * 90 : 70 + Math.random() * 70,
+            wobble: Math.random() * Math.PI * 2,
+            isEmber
+        };
+    };
+
+    for (let i = 0; i < 65; i++) {
+        particles.push(spawnParticle(canvasEl.width, canvasEl.height, true));
+    }
+
+    const renderLoop = () => {
+        const w = canvasEl.width;
+        const h = canvasEl.height;
+        ctx.clearRect(0, 0, w, h);
+
+        // Warm basal fire glow along bottom of dialog
+        const baseGrad = ctx.createLinearGradient(0, h, 0, h * 0.25);
+        baseGrad.addColorStop(0, "rgba(230, 80, 15, 0.42)");
+        baseGrad.addColorStop(0.5, "rgba(180, 35, 10, 0.16)");
+        baseGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+        ctx.fillStyle = baseGrad;
+        ctx.fillRect(0, 0, w, h);
+
+        ctx.globalCompositeOperation = "lighter";
+
+        for (let i = 0; i < particles.length; i++) {
+            const p = particles[i];
+            p.life++;
+            p.wobble += 0.06;
+            p.x += p.vx + Math.sin(p.wobble) * (p.isEmber ? 0.5 : 0.35);
+            p.y += p.vy;
+
+            const progress = p.life / p.maxLife;
+            const alpha = Math.sin(progress * Math.PI);
+
+            if (p.isEmber) {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(255, ${Math.floor(170 - progress * 90)}, 40, ${alpha * 0.9})`;
+                ctx.fill();
+            } else {
+                const radius = p.size * (1 - progress * 0.45);
+                const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, radius);
+                grad.addColorStop(0, `rgba(255, 200, 70, ${alpha * 0.28})`);
+                grad.addColorStop(0.5, `rgba(235, 85, 20, ${alpha * 0.18})`);
+                grad.addColorStop(1, "rgba(180, 20, 0, 0)");
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            if (p.life >= p.maxLife || p.y < -30) {
+                particles[i] = spawnParticle(w, h, false);
+            }
+        }
+
+        ctx.globalCompositeOperation = "source-over";
+        animFrameId = requestAnimationFrame(renderLoop);
+    };
+
+    const resizeObserver = new ResizeObserver(() => resize());
+    resizeObserver.observe(host);
+    animFrameId = requestAnimationFrame(renderLoop);
+
+    return () => {
+        if (animFrameId) cancelAnimationFrame(animFrameId);
+        resizeObserver.disconnect();
+        canvasEl.remove();
+    };
 }
 
 const MATH_BTN_STYLE = "flex:0 0 26px; height:26px; padding:0; display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:bold;";
@@ -195,9 +310,10 @@ async function openShipCombatDialog() {
     let updateHookId = null;
     let sceneHookId = null;
     let controlHookId = null;
+    let cleanupFireBg = null;
 
     const contentHTML = `
-    <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:560px;transform: scaleX(-1);transform: scaleY(-1);">
+    <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:560px;">
       <div style="display:flex; gap:6px; justify-content:space-between; padding-bottom:6px; border-bottom:1px solid var(--color-border-light-primary);">
         <div style="display:flex; gap:6px;">
           <button type="button" class="sc-add-selected"><i class="fa-solid fa-object-group"></i> Add Selected</button>
@@ -246,6 +362,10 @@ async function openShipCombatDialog() {
     dialog.addEventListener("render", () => {
         const html = dialog.element;
         const listEl = html.querySelector(".sc-list");
+
+        if (ENABLE_FIRE_BG) {
+            cleanupFireBg = attachFireBackground(html);
+        }
 
         const refreshUI = () => {
             listEl.innerHTML = buildRowsHTML(state.entries);
@@ -478,6 +598,7 @@ async function openShipCombatDialog() {
         if (updateHookId) Hooks.off("updateActor", updateHookId);
         if (sceneHookId) Hooks.off("canvasReady", sceneHookId);
         if (controlHookId) Hooks.off("controlToken", controlHookId);
+        if (cleanupFireBg) cleanupFireBg();
     }, { once: true });
 
     dialog.render({ force: true });
