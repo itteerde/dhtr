@@ -1,5 +1,5 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v19
+ * Daggerheart Ship Combat Tracker (DialogV2) - v20
  * GM-Only | Foundry VTT v14
  */
 
@@ -8,6 +8,20 @@
 // ==========================================
 const CONFIRM_CLEAR = true;  // Set to false to disable the confirmation popout on Clear
 const ENABLE_FIRE_BG = true; // Tech-demo: animated fire & embers background behind dialog
+
+/**
+ * Computes the explosion target number from a vessel's Max HP.
+ * Total (1d6 + Fire) >= returned threshold triggers an explosion.
+ */
+function getExplosionThreshold(maxHP) {
+    const hp = Number(maxHP) || 0;
+    if (hp > 25) return 22;
+    if (hp > 20) return 20;
+    if (hp > 15) return 18;
+    if (hp > 12) return 16;
+    if (hp > 9) return 14;
+    return 12;
+}
 // ==========================================
 
 if (!game.user.isGM) {
@@ -273,7 +287,7 @@ function buildRowsHTML(entries) {
           ${name}
         </div>
 
-        <div style="flex:1; display:flex; align-items:center; gap:6px; min-width:85px;" title="Hit Points: ${hp.value} / ${hp.max}">
+        <div style="flex:1; display:flex; align-items:center; gap:6px; min-width:85px;" title="Hit Points: ${hp.value} / ${hp.max} (Explosion threshold: ${getExplosionThreshold(hp.max)})">
           <span style="font-variant-numeric: tabular-nums; white-space:nowrap;">${hp.value} / ${hp.max}</span>
           <div style="flex:1; height:12px; background:rgba(0,0,0,0.35); border-radius:6px; overflow:hidden; border:1px solid rgba(255,255,255,0.15);">
             <div style="width:${hpPct}%; height:100%; background:#c0392b; transition: width 0.2s;"></div>
@@ -454,7 +468,7 @@ async function openShipCombatDialog() {
 
       <div class="sc-explosions-bar" style="display:flex; flex-direction:column; gap:6px; padding:6px 6px 2px 6px; border-top:1px solid var(--color-border-light-primary);">
         <div style="display:flex; align-items:center; gap:6px;">
-          <button type="button" class="sc-roll-explosions" style="flex:1; font-weight:bold; color:#ff6b6b;" title="Roll 1d6 + Fire vs Max HP for all selected ships">
+          <button type="button" class="sc-roll-explosions" style="flex:1; font-weight:bold; color:#ff6b6b;" title="Roll 1d6 + Fire vs explosion threshold for all selected ships">
             <i class="fa-solid fa-burst"></i> Explosions!
           </button>
           <button type="button" class="sc-post-explosions-chat" style="flex:0 0 auto; font-weight:bold; color:#ff8fa3;" title="Post exploded vessels table to chat">
@@ -543,9 +557,10 @@ async function openShipCombatDialog() {
             const namePad = Math.max(...rollRecords.map(r => r.name.length), 8);
             const firePad = Math.max(...rollRecords.map(r => String(r.fire).length), 1);
             const totalPad = Math.max(...rollRecords.map(r => String(r.total).length), 2);
+            const thrPad = Math.max(...rollRecords.map(r => String(r.threshold).length), 2);
             const maxHpPad = Math.max(...rollRecords.map(r => String(r.maxHP).length), 2);
 
-            const sampleLineLength = `[00:00:00] ${"".padEnd(namePad)} | 1d6: 0 + Fire: ${"".padStart(firePad)} = ${"".padStart(totalPad)} vs Max HP: ${"".padStart(maxHpPad)} -> EXPLODED!`.length;
+            const sampleLineLength = `[00:00:00] ${"".padEnd(namePad)} | 1d6: 0 + Fire: ${"".padStart(firePad)} = ${"".padStart(totalPad)} vs Thr: ${"".padStart(thrPad)} (Max HP: ${"".padStart(maxHpPad)}) -> EXPLODED!`.length;
 
             const formattedLines = explosionLogEntries.map((item, i) => {
                 if (item.type === "separator") {
@@ -556,9 +571,10 @@ async function openShipCombatDialog() {
                 const paddedName = item.name.padEnd(namePad, " ");
                 const paddedFire = String(item.fire).padStart(firePad, " ");
                 const paddedTotal = String(item.total).padStart(totalPad, " ");
+                const paddedThr = String(item.threshold).padStart(thrPad, " ");
                 const paddedMaxHp = String(item.maxHP).padStart(maxHpPad, " ");
                 const outcome = item.exploded ? "EXPLODED!" : "fine";
-                return `[${item.timestamp}] ${paddedName} | 1d6: ${item.die} + Fire: ${paddedFire} = ${paddedTotal} vs Max HP: ${paddedMaxHp} -> ${outcome}`;
+                return `[${item.timestamp}] ${paddedName} | 1d6: ${item.die} + Fire: ${paddedFire} = ${paddedTotal} vs Thr: ${paddedThr} (Max HP: ${paddedMaxHp}) -> ${outcome}`;
             });
 
             logPreEl.textContent = formattedLines.join("\n");
@@ -803,14 +819,15 @@ async function openShipCombatDialog() {
                 const name = token?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
                 const fire = Number(entry.fire) || 0;
                 const maxHP = getActorHP(targetActor).max;
+                const threshold = getExplosionThreshold(maxHP);
 
                 const roll = await new Roll("1d6").evaluate();
                 const die = Number(roll.total) || 0;
                 const total = die + fire;
-                const exploded = total >= maxHP;
+                const exploded = total >= threshold;
 
                 entry.exploded = exploded;
-                explosionLogEntries.push({ type: "roll", timestamp, name, die, fire, total, maxHP, exploded });
+                explosionLogEntries.push({ type: "roll", timestamp, name, die, fire, total, maxHP, threshold, exploded });
             }
 
             renderExplosionLog();
