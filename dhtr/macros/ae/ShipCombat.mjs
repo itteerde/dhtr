@@ -1,5 +1,5 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v13
+ * Daggerheart Ship Combat Tracker (DialogV2) - v16
  * GM-Only | Foundry VTT v14
  */
 
@@ -36,7 +36,7 @@ const saveCombatData = async (data) => {
     await game.settings.set(SETTING_NAMESPACE, SETTING_KEY, data);
 };
 
-// Resolve TokenDocument & Actor for display/stress (works across scenes)
+// Resolve TokenDocument & Actor for display/stats (works across scenes)
 function resolveEntryDocuments(entry) {
     const scene = game.scenes.get(entry.sceneId) ?? canvas.scene;
     const tokenDoc = scene?.tokens?.get(entry.tokenId) ?? null;
@@ -66,6 +66,20 @@ function findActiveSceneToken(entry) {
     }
 
     return null;
+}
+
+function getActorHP(actor) {
+    const sys = actor?.system ?? {};
+    const hpObj =
+        sys.hp ??
+        sys.resources?.hp ??
+        sys.tracks?.hp ??
+        sys.attributes?.hp ??
+        { value: 0, max: 6 };
+
+    const value = Number(hpObj.value ?? 0);
+    const max = Number(hpObj.max ?? 6) || 1;
+    return { value, max };
 }
 
 function getActorStress(actor) {
@@ -217,10 +231,22 @@ function buildRowsHTML(entries) {
         const { tokenDoc, actor } = resolveEntryDocuments(entry);
         const activeToken = findActiveSceneToken(entry);
         const isControlled = Boolean(activeToken?.controlled);
+        const targetActor = activeToken?.actor ?? actor;
         const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
         const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
-        const { value, max } = getActorStress(activeToken?.actor ?? actor);
+
+        const hp = getActorHP(targetActor);
+        const hpPct = Math.min(100, Math.max(0, Math.round((hp.value / hp.max) * 100)));
+
+        const { value, max } = getActorStress(targetActor);
         const pct = Math.min(100, Math.max(0, Math.round((value / max) * 100)));
+
+        // Stress delta since last mark
+        const markVal = typeof entry.stressMark === "number" ? entry.stressMark : value;
+        const delta = value - markVal;
+        const deltaText = delta > 0 ? `+${delta}` : `${delta}`;
+        const deltaColor = delta > 0 ? "#ff6b6b" : delta < 0 ? "#51cf66" : "inherit";
+        const deltaOpacity = delta === 0 ? "0.65" : "1";
 
         const thumbTitle = activeToken
             ? `${name} — Click to select (Shift-click to toggle multi-select)`
@@ -235,16 +261,32 @@ function buildRowsHTML(entries) {
         <button type="button" class="sc-select-token" data-index="${idx}" title="${thumbTitle}" style="flex:0 0 38px; width:38px; height:38px; padding:0; border-radius:4px; overflow:hidden; cursor:${activeToken ? "pointer" : "not-allowed"}; opacity:${activeToken ? "1" : "0.55"}; ${selectionStyle}">
           <img src="${img}" alt="${name}" style="width:100%; height:100%; object-fit:cover; display:block; pointer-events:none;" />
         </button>
-        
+
         <div style="flex:1; min-width:90px; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">
           ${name}
         </div>
 
-        <div style="flex:1.2; display:flex; align-items:center; gap:8px;" title="Stress: ${value} / ${max}">
+        <div style="flex:1; display:flex; align-items:center; gap:6px; min-width:85px;" title="HP: ${hp.value} / ${hp.max}">
+          <span style="font-variant-numeric: tabular-nums; white-space:nowrap;">${hp.value} / ${hp.max}</span>
+          <div style="flex:1; height:12px; background:rgba(0,0,0,0.35); border-radius:6px; overflow:hidden; border:1px solid rgba(255,255,255,0.15);">
+            <div style="width:${hpPct}%; height:100%; background:#c0392b; transition: width 0.2s;"></div>
+          </div>
+        </div>
+
+        <div style="flex:1; display:flex; align-items:center; gap:6px; min-width:85px;" title="Stress: ${value} / ${max}">
           <span style="font-variant-numeric: tabular-nums; white-space:nowrap;">${value} / ${max}</span>
           <div style="flex:1; height:12px; background:rgba(0,0,0,0.35); border-radius:6px; overflow:hidden; border:1px solid rgba(255,255,255,0.15);">
             <div style="width:${pct}%; height:100%; background:#9b59b6; transition: width 0.2s;"></div>
           </div>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:4px; flex:0 0 64px; justify-content:flex-end;" title="Stress delta since last mark (marked at ${markVal})">
+          <span style="min-width:26px; text-align:right; font-weight:bold; font-variant-numeric:tabular-nums; color:${deltaColor}; opacity:${deltaOpacity};">
+            ${deltaText}
+          </span>
+          <button type="button" class="sc-mark-stress" data-index="${idx}" title="Mark current Stress (${value}) as new baseline" style="flex:0 0 26px; height:26px; padding:0; display:inline-flex; align-items:center; justify-content:center;">
+            <i class="fa-solid fa-stopwatch"></i>
+          </button>
         </div>
 
         <div style="display:flex; align-items:center; gap:3px;" title="Fire">
@@ -270,8 +312,13 @@ function buildChatCardHTML(entries) {
         const activeToken = findActiveSceneToken(entry);
         const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
         const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
-        const { value, max } = getActorStress(activeToken?.actor ?? actor);
-        const pct = Math.min(100, Math.max(0, Math.round((value / max) * 100)));
+        const { value } = getActorStress(activeToken?.actor ?? actor);
+
+        const markVal = typeof entry.stressMark === "number" ? entry.stressMark : value;
+        const casualties = value - markVal;
+        const casualtiesText = casualties > 0 ? `+${casualties}` : `${casualties}`;
+        const casualtiesColor = casualties > 0 ? "#c0392b" : casualties < 0 ? "#27ae60" : "inherit";
+
         const fire = Number(entry.fire) || 0;
 
         return `
@@ -280,13 +327,11 @@ function buildChatCardHTML(entries) {
         <div style="flex:1; min-width:60px; font-weight:bold; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">
           ${name}
         </div>
-        <div style="display:flex; align-items:center; gap:4px; flex:0 0 82px;" title="Stress: ${value} / ${max}">
-          <span style="font-size:11px; font-variant-numeric:tabular-nums; white-space:nowrap;">${value}/${max}</span>
-          <div style="flex:1; height:8px; background:rgba(0,0,0,0.35); border-radius:4px; overflow:hidden;">
-            <div style="width:${pct}%; height:100%; background:#9b59b6;"></div>
-          </div>
+        <div style="display:flex; align-items:center; gap:4px; flex:0 0 56px; justify-content:flex-end; font-size:12px; font-weight:bold;" title="Casualties (Stress delta since last mark)">
+          <i class="fa-solid fa-skull" style="opacity:0.75;"></i>
+          <span style="font-variant-numeric:tabular-nums; color:${casualtiesColor};">${casualtiesText}</span>
         </div>
-        <div style="display:flex; align-items:center; gap:3px; flex:0 0 38px; justify-content:flex-end; font-size:12px; font-weight:bold;" title="Fire">
+        <div style="display:flex; align-items:center; gap:3px; flex:0 0 42px; justify-content:flex-end; font-size:12px; font-weight:bold;" title="Fire">
           <i class="fa-solid fa-fire" style="color:#e67e22;"></i>
           <span style="font-variant-numeric:tabular-nums;">${fire}</span>
         </div>
@@ -298,7 +343,7 @@ function buildChatCardHTML(entries) {
     <div class="daggerheart-ship-combat-card" style="font-size:12px;">
       <div style="display:flex; align-items:center; justify-content:space-between; font-weight:bold; padding-bottom:4px; margin-bottom:2px; border-bottom:1px solid rgba(128,128,128,0.4);">
         <span><i class="fa-solid fa-anchor"></i> Ship Combat Status</span>
-        <span style="font-size:10px; opacity:0.75;">Stress / Fire</span>
+        <span style="font-size:10px; opacity:0.75;">Casualties / Fire</span>
       </div>
       ${rows}
     </div>
@@ -313,7 +358,7 @@ async function openShipCombatDialog() {
     let cleanupFireBg = null;
 
     const contentHTML = `
-    <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:560px;">
+    <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:720px;">
       <div style="display:flex; gap:6px; justify-content:space-between; padding-bottom:6px; border-bottom:1px solid var(--color-border-light-primary);">
         <div style="display:flex; gap:6px;">
           <button type="button" class="sc-add-selected"><i class="fa-solid fa-object-group"></i> Add Selected</button>
@@ -335,13 +380,21 @@ async function openShipCombatDialog() {
           <button type="button" class="sc-deselect-all" title="Deselect all tokens on scene"><i class="fa-regular fa-square"></i> Deselect All</button>
         </div>
 
-        <div style="display:flex; align-items:center; gap:3px; padding-right:38px;" title="Apply Fire math to all currently selected ships">
-          <span style="font-size:12px; opacity:0.8; margin-right:4px;">Selected:</span>
-          <button type="button" class="sc-bulk-fire-mod" data-op="half" title="Halve Fire on selected (÷2)" style="${MATH_BTN_STYLE}">÷2</button>
-          <button type="button" class="sc-bulk-fire-mod" data-op="dec" title="Decrease Fire on selected (−1)" style="${MATH_BTN_STYLE}">−1</button>
-          <i class="fa-solid fa-fire" style="color:#e67e22; margin:0 6px;"></i>
-          <button type="button" class="sc-bulk-fire-mod" data-op="inc" title="Increase Fire on selected (+1)" style="${MATH_BTN_STYLE}">+1</button>
-          <button type="button" class="sc-bulk-fire-mod" data-op="double" title="Double Fire on selected (×2)" style="${MATH_BTN_STYLE}">×2</button>
+        <div style="display:flex; align-items:center; gap:10px; padding-right:38px;">
+          <div style="display:flex; align-items:center; gap:4px;" title="Mark current Stress as new baseline for all selected ships">
+            <span style="font-size:12px; opacity:0.8;">Selected:</span>
+            <button type="button" class="sc-bulk-mark-stress" style="height:26px; padding:0 8px; display:inline-flex; align-items:center; gap:4px; font-size:12px;">
+              <i class="fa-solid fa-stopwatch"></i> Mark Stress
+            </button>
+          </div>
+
+          <div style="display:flex; align-items:center; gap:3px;" title="Apply Fire math to all currently selected ships">
+            <button type="button" class="sc-bulk-fire-mod" data-op="half" title="Halve Fire on selected (÷2)" style="${MATH_BTN_STYLE}">÷2</button>
+            <button type="button" class="sc-bulk-fire-mod" data-op="dec" title="Decrease Fire on selected (−1)" style="${MATH_BTN_STYLE}">−1</button>
+            <i class="fa-solid fa-fire" style="color:#e67e22; margin:0 6px;"></i>
+            <button type="button" class="sc-bulk-fire-mod" data-op="inc" title="Increase Fire on selected (+1)" style="${MATH_BTN_STYLE}">+1</button>
+            <button type="button" class="sc-bulk-fire-mod" data-op="double" title="Double Fire on selected (×2)" style="${MATH_BTN_STYLE}">×2</button>
+          </div>
         </div>
       </div>
     </div>
@@ -392,6 +445,12 @@ async function openShipCombatDialog() {
             refreshUI();
         };
 
+        const getEntryCurrentStress = (entry) => {
+            const { actor } = resolveEntryDocuments(entry);
+            const activeToken = findActiveSceneToken(entry);
+            return getActorStress(activeToken?.actor ?? actor).value;
+        };
+
         const addSceneTokens = async (tokens) => {
             if (!canvas?.scene) return ui.notifications.warn("No active scene found.");
             if (!tokens.length) return ui.notifications.info("No tokens selected or targeted on the scene.");
@@ -410,6 +469,7 @@ async function openShipCombatDialog() {
                 );
 
                 if (!exists) {
+                    const initialStress = getActorStress(t.actor).value;
                     state.entries.push({
                         id: foundry.utils.randomID(),
                         sceneId: canvas.scene.id,
@@ -417,6 +477,7 @@ async function openShipCombatDialog() {
                         actorId: t.actor.id,
                         actorLink: isLinked,
                         name: t.name,
+                        stressMark: initialStress,
                         fire: 0
                     });
                     added++;
@@ -457,6 +518,16 @@ async function openShipCombatDialog() {
                     }
 
                     syncSelectionHighlights();
+                });
+            });
+
+            // Individual Stress Mark / Lap button
+            listEl.querySelectorAll(".sc-mark-stress").forEach(btn => {
+                btn.addEventListener("click", async (ev) => {
+                    const idx = Number(ev.currentTarget.dataset.index);
+                    const entry = state.entries[idx];
+                    entry.stressMark = getEntryCurrentStress(entry);
+                    await syncAndRender();
                 });
             });
 
@@ -527,7 +598,7 @@ async function openShipCombatDialog() {
             await syncAndRender();
         });
 
-        // Bottom bulk selection & fire math listeners
+        // Bottom bulk selection, bulk stress mark & fire math listeners
         html.querySelector(".sc-select-all")?.addEventListener("click", () => {
             if (!canvas?.tokens) return ui.notifications.warn("No active scene found.");
             if (!canvas.tokens.active) canvas.tokens.activate();
@@ -550,6 +621,24 @@ async function openShipCombatDialog() {
         html.querySelector(".sc-deselect-all")?.addEventListener("click", () => {
             canvas?.tokens?.releaseAll();
             syncSelectionHighlights();
+        });
+
+        html.querySelector(".sc-bulk-mark-stress")?.addEventListener("click", async () => {
+            let markedCount = 0;
+
+            for (const entry of state.entries) {
+                const token = findActiveSceneToken(entry);
+                if (token?.controlled) {
+                    entry.stressMark = getEntryCurrentStress(entry);
+                    markedCount++;
+                }
+            }
+
+            if (markedCount > 0) {
+                await syncAndRender();
+            } else {
+                ui.notifications.info("No tracked ships are currently selected on the scene.");
+            }
         });
 
         html.querySelectorAll(".sc-bulk-fire-mod").forEach(btn => {
