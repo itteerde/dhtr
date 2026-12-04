@@ -1,6 +1,6 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v6
- * GM-Only | Foundry VTT v14 (Uses native ApplicationV2 render event)
+ * Daggerheart Ship Combat Tracker (DialogV2) - v7
+ * GM-Only | Foundry VTT v14
  */
 if (!game.user.isGM) {
     return ui.notifications.warn("Only the GM can run the Ship Combat Tracker.");
@@ -55,6 +55,8 @@ function buildRowsHTML(entries) {
     </div>`;
     }
 
+    const mathBtnStyle = "flex:0 0 26px; height:26px; padding:0; display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:bold;";
+
     return entries.map((entry, idx) => {
         const { tokenDoc, actor } = resolveEntryDocuments(entry);
         const name = tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
@@ -66,23 +68,27 @@ function buildRowsHTML(entries) {
       <div class="sc-row" data-index="${idx}" style="display:flex; align-items:center; gap:10px; padding:6px; border-bottom:1px solid var(--color-border-light-tertiary);">
         <img src="${img}" title="${name}" style="width:36px; height:36px; object-fit:cover; border-radius:4px; flex:0 0 36px;" />
         
-        <div style="flex:1; min-width:100px; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">
+        <div style="flex:1; min-width:90px; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">
           ${name}
         </div>
 
-        <div style="flex:1.4; display:flex; align-items:center; gap:8px;" title="Stress: ${value} / ${max}">
+        <div style="flex:1.2; display:flex; align-items:center; gap:8px;" title="Stress: ${value} / ${max}">
           <span style="font-variant-numeric: tabular-nums; white-space:nowrap;">${value} / ${max}</span>
           <div style="flex:1; height:12px; background:rgba(0,0,0,0.35); border-radius:6px; overflow:hidden; border:1px solid rgba(255,255,255,0.15);">
             <div style="width:${pct}%; height:100%; background:#9b59b6; transition: width 0.2s;"></div>
           </div>
         </div>
 
-        <div style="display:flex; align-items:center; gap:4px;" title="Fire">
-          <i class="fa-solid fa-fire" style="color:#e67e22;"></i>
-          <input type="number" class="sc-fire-input" data-index="${idx}" value="${entry.fire ?? 0}" min="0" style="width:52px; text-align:center;" />
+        <div style="display:flex; align-items:center; gap:3px;" title="Fire">
+          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="half" title="Halve Fire (÷2)" style="${mathBtnStyle}">÷2</button>
+          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="dec" title="Decrease Fire (−1)" style="${mathBtnStyle}">−1</button>
+          <i class="fa-solid fa-fire" style="color:#e67e22; margin:0 2px;"></i>
+          <input type="number" class="sc-fire-input" data-index="${idx}" value="${entry.fire ?? 0}" min="0" style="width:46px; text-align:center;" />
+          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="inc" title="Increase Fire (+1)" style="${mathBtnStyle}">+1</button>
+          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="double" title="Double Fire (×2)" style="${mathBtnStyle}">×2</button>
         </div>
 
-        <button type="button" class="sc-remove-btn" data-index="${idx}" title="Remove" style="flex:0 0 28px; padding:0;">
+        <button type="button" class="sc-remove-btn" data-index="${idx}" title="Remove" style="flex:0 0 28px; height:28px; padding:0;">
           <i class="fa-solid fa-trash"></i>
         </button>
       </div>
@@ -95,7 +101,7 @@ async function openShipCombatDialog() {
     let updateHookId = null;
 
     const contentHTML = `
-    <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:460px;">
+    <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:560px;">
       <div style="display:flex; gap:6px; justify-content:space-between; padding-bottom:6px; border-bottom:1px solid var(--color-border-light-primary);">
         <div style="display:flex; gap:6px;">
           <button type="button" class="sc-add-selected"><i class="fa-solid fa-object-group"></i> Add Selected</button>
@@ -121,7 +127,6 @@ async function openShipCombatDialog() {
         ]
     });
 
-    // Official ApplicationV2 / DialogV2 render lifecycle listener
     dialog.addEventListener("render", () => {
         const html = dialog.element;
         const listEl = html.querySelector(".sc-list");
@@ -175,7 +180,26 @@ async function openShipCombatDialog() {
             listEl.querySelectorAll(".sc-fire-input").forEach(input => {
                 input.addEventListener("change", async (ev) => {
                     const idx = Number(ev.currentTarget.dataset.index);
-                    state.entries[idx].fire = Number(ev.currentTarget.value) || 0;
+                    state.entries[idx].fire = Math.max(0, Number(ev.currentTarget.value) || 0);
+                    ev.currentTarget.value = state.entries[idx].fire;
+                    await saveCombatData(state);
+                });
+            });
+
+            listEl.querySelectorAll(".sc-fire-mod").forEach(btn => {
+                btn.addEventListener("click", async (ev) => {
+                    const idx = Number(ev.currentTarget.dataset.index);
+                    const op = ev.currentTarget.dataset.op;
+                    let current = Number(state.entries[idx].fire) || 0;
+
+                    if (op === "half") current = Math.floor(current / 2);
+                    else if (op === "dec") current = Math.max(0, current - 1);
+                    else if (op === "inc") current = current + 1;
+                    else if (op === "double") current = current * 2;
+
+                    state.entries[idx].fire = current;
+                    const input = listEl.querySelector(`.sc-fire-input[data-index="${idx}"]`);
+                    if (input) input.value = current;
                     await saveCombatData(state);
                 });
             });
