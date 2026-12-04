@@ -1,5 +1,5 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v7
+ * Daggerheart Ship Combat Tracker (DialogV2) - v8
  * GM-Only | Foundry VTT v14
  */
 if (!game.user.isGM) {
@@ -28,11 +28,36 @@ const saveCombatData = async (data) => {
     await game.settings.set(SETTING_NAMESPACE, SETTING_KEY, data);
 };
 
+// Resolve TokenDocument & Actor for display/stress (works across scenes)
 function resolveEntryDocuments(entry) {
     const scene = game.scenes.get(entry.sceneId) ?? canvas.scene;
     const tokenDoc = scene?.tokens?.get(entry.tokenId) ?? null;
     const actor = tokenDoc?.actor ?? game.actors.get(entry.actorId) ?? null;
     return { tokenDoc, actor };
+}
+
+// Find the live Placeable Token on the *currently active* canvas scene
+function findActiveSceneToken(entry) {
+    if (!canvas?.tokens?.placeables) return null;
+
+    // 1. Exact tokenId match on the current scene (handles unlinked tokens & exact linked instances)
+    if (entry.tokenId) {
+        const exact = canvas.tokens.get(entry.tokenId);
+        if (exact) return exact;
+    }
+
+    // 2. If unlinked, do NOT fall back to a different unlinked token of the same base actor
+    if (entry.actorLink === false) return null;
+
+    // 3. For linked actors (or legacy entries without actorLink flag), find any token of that actor on the current scene
+    if (entry.actorId) {
+        const linkedTokens = canvas.tokens.placeables.filter(
+            t => t.actor?.id === entry.actorId && t.document.actorLink
+        );
+        if (linkedTokens.length) return linkedTokens[0];
+    }
+
+    return null;
 }
 
 function getActorStress(actor) {
@@ -59,14 +84,21 @@ function buildRowsHTML(entries) {
 
     return entries.map((entry, idx) => {
         const { tokenDoc, actor } = resolveEntryDocuments(entry);
-        const name = tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
-        const img = tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
-        const { value, max } = getActorStress(actor);
+        const activeToken = findActiveSceneToken(entry);
+        const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
+        const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
+        const { value, max } = getActorStress(activeToken?.actor ?? actor);
         const pct = Math.min(100, Math.max(0, Math.round((value / max) * 100)));
 
+        const thumbTitle = activeToken
+            ? `${name} — Click to select token on scene`
+            : `${name} (Not on current scene)`;
+
         return `
-      <div class="sc-row" data-index="${idx}" style="display:flex; align-items:center; gap:10px; padding:6px; border-bottom:1px solid var(--color-border-light-tertiary);">
-        <img src="${img}" title="${name}" style="width:36px; height:36px; object-fit:cover; border-radius:4px; flex:0 0 36px;" />
+      <div class="sc-row" data-id="${entry.id ?? idx}" data-index="${idx}" style="display:flex; align-items:center; gap:10px; padding:6px; border-bottom:1px solid var(--color-border-light-tertiary);">
+        <button type="button" class="sc-select-token" data-index="${idx}" title="${thumbTitle}" style="flex:0 0 38px; width:38px; height:38px; padding:0; border-radius:4px; overflow:hidden; cursor:${activeToken ? "pointer" : "not-allowed"}; opacity:${activeToken ? "1" : "0.55"};">
+          <img src="${img}" alt="${name}" style="width:100%; height:100%; object-fit:cover; display:block; pointer-events:none;" />
+        </button>
         
         <div style="flex:1; min-width:90px; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">
           ${name}
@@ -99,6 +131,7 @@ function buildRowsHTML(entries) {
 async function openShipCombatDialog() {
     let state = getCombatData();
     let updateHookId = null;
+    let sceneHookId = null;
 
     const contentHTML = `
     <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:560px;">
@@ -151,7 +184,7 @@ async function openShipCombatDialog() {
                     ui.notifications.warn(`Token "${t.name}" has no linked Actor and was skipped.`);
                     continue;
                 }
-                const isLinked = t.document.actorLink;
+                const isLinked = Boolean(t.document.actorLink);
                 const exists = state.entries.some(e =>
                     isLinked
                         ? e.actorId === t.actor.id
@@ -160,9 +193,11 @@ async function openShipCombatDialog() {
 
                 if (!exists) {
                     state.entries.push({
+                        id: foundry.utils.randomID(),
                         sceneId: canvas.scene.id,
                         tokenId: t.id,
                         actorId: t.actor.id,
+                        actorLink: isLinked,
                         name: t.name,
                         fire: 0
                     });
@@ -177,6 +212,27 @@ async function openShipCombatDialog() {
         };
 
         const bindRowListeners = () => {
+            // Thumbnail click -> Select token on current scene
+            listEl.querySelectorAll(".sc-select-token").forEach(btn => {
+                btn.addEventListener("click", (ev) => {
+                    const idx = Number(ev.currentTarget.dataset.index);
+                    const entry = state.entries[idx];
+                    const token = findActiveSceneToken(entry);
+
+                    if (!token) {
+                        return ui.notifications.warn(`"${entry.name}" does not have an active token on this scene.`);
+                    }
+
+                    // Switch to Token layer if GM is currently on another canvas layer
+                    if (canvas.tokens && !canvas.tokens.active) {
+                        canvas.tokens.activate();
+                    }
+
+                    token.control({ releaseOthers: true });
+                    canvas.animatePan({ x: token.center.x, y: token.center.y, duration: 250 });
+                });
+            });
+
             listEl.querySelectorAll(".sc-fire-input").forEach(input => {
                 input.addEventListener("change", async (ev) => {
                     const idx = Number(ev.currentTarget.dataset.index);
@@ -235,11 +291,16 @@ async function openShipCombatDialog() {
             if (isTracked) refreshUI();
         });
 
+        // Re-evaluate thumbnail active/dimmed states if tokens are created/deleted or scene changes
+        if (sceneHookId) Hooks.off("canvasReady", sceneHookId);
+        sceneHookId = Hooks.on("canvasReady", () => refreshUI());
+
         bindRowListeners();
     }, { once: true });
 
     dialog.addEventListener("close", () => {
         if (updateHookId) Hooks.off("updateActor", updateHookId);
+        if (sceneHookId) Hooks.off("canvasReady", sceneHookId);
     }, { once: true });
 
     dialog.render({ force: true });
