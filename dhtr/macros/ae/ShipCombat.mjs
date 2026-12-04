@@ -1,5 +1,5 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v17
+ * Daggerheart Ship Combat Tracker (DialogV2) - v18
  * GM-Only | Foundry VTT v14
  */
 
@@ -256,8 +256,15 @@ function buildRowsHTML(entries) {
             ? "border:2px solid #ff6400; box-shadow:0 0 6px rgba(255,100,0,0.8);"
             : "border:1px solid var(--color-border-light-tertiary);";
 
+        const explodedOverlay = entry.exploded
+            ? `<div class="sc-exploded-line" title="EXPLODED!" style="position:absolute; left:4px; right:4px; top:50%; height:2px; background:#ff2a2a; box-shadow:0 0 6px rgba(255,42,42,0.95); transform:translateY(-50%); pointer-events:none; z-index:5;"></div>`
+            : "";
+
+        const rowBg = entry.exploded ? "background:rgba(255, 42, 42, 0.12);" : "";
+
         return `
-      <div class="sc-row" data-id="${entry.id ?? idx}" data-index="${idx}" style="display:flex; align-items:center; gap:10px; padding:6px; border-bottom:1px solid var(--color-border-light-tertiary);">
+      <div class="sc-row" data-id="${entry.id ?? idx}" data-index="${idx}" style="position:relative; display:flex; align-items:center; gap:10px; padding:6px; border-bottom:1px solid var(--color-border-light-tertiary); ${rowBg}">
+        ${explodedOverlay}
         <button type="button" class="sc-select-token" data-index="${idx}" title="${thumbTitle}" style="flex:0 0 38px; width:38px; height:38px; padding:0; border-radius:4px; overflow:hidden; cursor:${activeToken ? "pointer" : "not-allowed"}; opacity:${activeToken ? "1" : "0.55"}; ${selectionStyle}">
           <img src="${img}" alt="${name}" style="width:100%; height:100%; object-fit:cover; display:block; pointer-events:none;" />
         </button>
@@ -357,6 +364,7 @@ async function openShipCombatDialog() {
     let sceneHookId = null;
     let controlHookId = null;
     let cleanupFireBg = null;
+    let explosionLogEntries = [];
 
     const contentHTML = `
     <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:720px;">
@@ -398,6 +406,19 @@ async function openShipCombatDialog() {
           </div>
         </div>
       </div>
+
+      <div class="sc-explosions-bar" style="display:flex; flex-direction:column; gap:6px; padding:6px 6px 2px 6px; border-top:1px solid var(--color-border-light-primary);">
+        <button type="button" class="sc-roll-explosions" style="width:100%; font-weight:bold; color:#ff6b6b;" title="Roll 1d6 + Fire vs Max HP for all selected ships">
+          <i class="fa-solid fa-burst"></i> Explosions!
+        </button>
+
+        <details class="sc-explosion-log-wrap" style="border:1px solid var(--color-border-light-tertiary); border-radius:4px; background:rgba(0,0,0,0.45); padding:4px 8px;">
+          <summary class="sc-explosion-log-summary" style="cursor:pointer; user-select:none; font-family:monospace; font-size:11px; opacity:0.85;">
+            <i class="fa-solid fa-terminal"></i> Explosion Log (0)
+          </summary>
+          <pre class="sc-explosion-log" style="margin:6px 0 2px 0; padding:6px; max-height:150px; overflow:auto; font-family:monospace; font-size:11px; line-height:1.45; background:rgba(0,0,0,0.55); border-radius:3px; white-space:pre;">No explosion checks rolled yet.</pre>
+        </details>
+      </div>
     </div>
   `;
 
@@ -416,6 +437,8 @@ async function openShipCombatDialog() {
     dialog.addEventListener("render", () => {
         const html = dialog.element;
         const listEl = html.querySelector(".sc-list");
+        const logPreEl = html.querySelector(".sc-explosion-log");
+        const logSummaryEl = html.querySelector(".sc-explosion-log-summary");
 
         if (ENABLE_FIRE_BG) {
             cleanupFireBg = attachFireBackground(html);
@@ -479,7 +502,8 @@ async function openShipCombatDialog() {
                         actorLink: isLinked,
                         name: t.name,
                         stressMark: initialStress,
-                        fire: 0
+                        fire: 0,
+                        exploded: false
                     });
                     added++;
                 }
@@ -664,6 +688,66 @@ async function openShipCombatDialog() {
                     ui.notifications.info("No tracked ships are currently selected on the scene.");
                 }
             });
+        });
+
+        // Explosions! check for all selected ships
+        html.querySelector(".sc-roll-explosions")?.addEventListener("click", async () => {
+            const selectedItems = [];
+            state.entries.forEach((entry, idx) => {
+                const token = findActiveSceneToken(entry);
+                if (token?.controlled) {
+                    selectedItems.push({ entry, idx, token });
+                }
+            });
+
+            if (!selectedItems.length) {
+                return ui.notifications.info("No tracked ships are currently selected on the scene.");
+            }
+
+            const timestamp = new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+            const batchRecords = [];
+
+            for (const { entry, token } of selectedItems) {
+                const { tokenDoc, actor } = resolveEntryDocuments(entry);
+                const targetActor = token?.actor ?? actor;
+                const name = token?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
+                const fire = Number(entry.fire) || 0;
+                const maxHP = getActorHP(targetActor).max;
+
+                const roll = await new Roll("1d6").evaluate();
+                const die = Number(roll.total) || 0;
+                const total = die + fire;
+                const exploded = total >= maxHP;
+
+                entry.exploded = exploded;
+                batchRecords.push({ timestamp, name, die, fire, total, maxHP, exploded });
+            }
+
+            // Compute padding across all logged records so columns align cleanly
+            explosionLogEntries.push(...batchRecords);
+            const namePad = Math.max(...explosionLogEntries.map(r => r.name.length), 8);
+            const firePad = Math.max(...explosionLogEntries.map(r => String(r.fire).length), 1);
+            const totalPad = Math.max(...explosionLogEntries.map(r => String(r.total).length), 2);
+            const maxHpPad = Math.max(...explosionLogEntries.map(r => String(r.maxHP).length), 2);
+
+            const formattedLines = explosionLogEntries.map(r => {
+                const paddedName = r.name.padEnd(namePad, " ");
+                const paddedFire = String(r.fire).padStart(firePad, " ");
+                const paddedTotal = String(r.total).padStart(totalPad, " ");
+                const paddedMaxHp = String(r.maxHP).padStart(maxHpPad, " ");
+                const outcome = r.exploded ? "EXPLODED!" : "fine";
+                return `[${r.timestamp}] ${paddedName} | 1d6: ${r.die} + Fire: ${paddedFire} = ${paddedTotal} vs Max HP: ${paddedMaxHp} -> ${outcome}`;
+            });
+
+            if (logPreEl) {
+                logPreEl.textContent = formattedLines.join("\n");
+                logPreEl.scrollTop = logPreEl.scrollHeight;
+            }
+            if (logSummaryEl) {
+                logSummaryEl.innerHTML = `<i class="fa-solid fa-terminal"></i> Explosion Log (${explosionLogEntries.length})`;
+            }
+
+            await syncAndRender();
         });
 
         // Live updates for both linked actors and unlinked synthetic token actors
