@@ -1,5 +1,5 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v10
+ * Daggerheart Ship Combat Tracker (DialogV2) - v11
  * GM-Only | Foundry VTT v14
  */
 if (!game.user.isGM) {
@@ -142,6 +142,47 @@ function buildRowsHTML(entries) {
     }).join("");
 }
 
+function buildChatCardHTML(entries) {
+    const rows = entries.map(entry => {
+        const { tokenDoc, actor } = resolveEntryDocuments(entry);
+        const activeToken = findActiveSceneToken(entry);
+        const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
+        const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
+        const { value, max } = getActorStress(activeToken?.actor ?? actor);
+        const pct = Math.min(100, Math.max(0, Math.round((value / max) * 100)));
+        const fire = Number(entry.fire) || 0;
+
+        return `
+      <div style="display:flex; align-items:center; gap:6px; padding:3px 0; border-bottom:1px solid rgba(128,128,128,0.25);">
+        <img src="${img}" style="width:24px; height:24px; object-fit:cover; border-radius:3px; flex:0 0 24px; border:none;" />
+        <div style="flex:1; min-width:60px; font-weight:bold; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">
+          ${name}
+        </div>
+        <div style="display:flex; align-items:center; gap:4px; flex:0 0 82px;" title="Stress: ${value} / ${max}">
+          <span style="font-size:11px; font-variant-numeric:tabular-nums; white-space:nowrap;">${value}/${max}</span>
+          <div style="flex:1; height:8px; background:rgba(0,0,0,0.35); border-radius:4px; overflow:hidden;">
+            <div style="width:${pct}%; height:100%; background:#9b59b6;"></div>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:3px; flex:0 0 38px; justify-content:flex-end; font-size:12px; font-weight:bold;" title="Fire">
+          <i class="fa-solid fa-fire" style="color:#e67e22;"></i>
+          <span style="font-variant-numeric:tabular-nums;">${fire}</span>
+        </div>
+      </div>
+    `;
+    }).join("");
+
+    return `
+    <div class="daggerheart-ship-combat-card" style="font-size:12px;">
+      <div style="display:flex; align-items:center; justify-content:space-between; font-weight:bold; padding-bottom:4px; margin-bottom:2px; border-bottom:1px solid rgba(128,128,128,0.4);">
+        <span><i class="fa-solid fa-anchor"></i> Ship Combat Status</span>
+        <span style="font-size:10px; opacity:0.75;">Stress / Fire</span>
+      </div>
+      ${rows}
+    </div>
+  `;
+}
+
 async function openShipCombatDialog() {
     let state = getCombatData();
     let updateHookId = null;
@@ -155,7 +196,10 @@ async function openShipCombatDialog() {
           <button type="button" class="sc-add-selected"><i class="fa-solid fa-object-group"></i> Add Selected</button>
           <button type="button" class="sc-add-targeted"><i class="fa-solid fa-crosshairs"></i> Add Targeted</button>
         </div>
-        <button type="button" class="sc-clear-all" style="color:#e74c3c;"><i class="fa-solid fa-broom"></i> Clear</button>
+        <div style="display:flex; gap:6px;">
+          <button type="button" class="sc-post-chat" title="Post compact ship combat status to chat"><i class="fa-solid fa-comment-dots"></i> Post to Chat</button>
+          <button type="button" class="sc-clear-all" style="color:#e74c3c;"><i class="fa-solid fa-broom"></i> Clear</button>
+        </div>
       </div>
 
       <div class="sc-list" style="max-height:400px; overflow-y:auto;">
@@ -327,6 +371,16 @@ async function openShipCombatDialog() {
 
         html.querySelector(".sc-add-targeted")?.addEventListener("click", () => {
             addSceneTokens(Array.from(game.user.targets ?? []));
+        });
+
+        html.querySelector(".sc-post-chat")?.addEventListener("click", async () => {
+            if (!state.entries.length) {
+                return ui.notifications.info("No ships in tracker to post.");
+            }
+            await ChatMessage.create({
+                speaker: { alias: "Ship Combat" },
+                content: buildChatCardHTML(state.entries)
+            });
         });
 
         html.querySelector(".sc-clear-all")?.addEventListener("click", async () => {
