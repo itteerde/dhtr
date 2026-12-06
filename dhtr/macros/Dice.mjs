@@ -1,6 +1,7 @@
 /**
  * Foundry VTT v14 Probability & Daggerheart Duality Calculator
- * Uses inline styles to bypass DialogV2 <style> tag sanitization.
+ * Supports custom Hope/Fear die sizes and per-die-size counts for both
+ * Advantage (+dX) and Disadvantage (-dX) dice simultaneously.
  */
 
 const { DialogV2 } = foundry.applications.api;
@@ -10,6 +11,15 @@ function getDieDistribution(sides) {
     const p = 1 / sides;
     for (let i = 1; i <= sides; i++) {
         dist.set(i, p);
+    }
+    return dist;
+}
+
+function getNegatedDieDistribution(sides) {
+    const dist = new Map();
+    const p = 1 / sides;
+    for (let i = 1; i <= sides; i++) {
+        dist.set(-i, p);
     }
     return dist;
 }
@@ -62,7 +72,31 @@ function calculateStandardStats(diceCounts, modifier) {
     };
 }
 
-function calculateDaggerheartStats(modifier, dc) {
+/**
+ * Exact Daggerheart Duality calculation supporting:
+ * - Custom Hope & Fear die sizes
+ * - Arbitrary counts of Advantage (+dX) and Disadvantage (-dX) dice per die size
+ */
+function calculateDaggerheartStats({ hopeSides, fearSides, advDice, disDice, modifier, dc }) {
+    // Convolve all Advantage (+dX) and Disadvantage (-dX) dice into one net delta distribution
+    let deltaDist = new Map([[0, 1]]);
+
+    for (const [sidesStr, count] of Object.entries(advDice)) {
+        const sides = Number(sidesStr);
+        const dieDist = getDieDistribution(sides);
+        for (let i = 0; i < count; i++) {
+            deltaDist = convolve(deltaDist, dieDist);
+        }
+    }
+
+    for (const [sidesStr, count] of Object.entries(disDice)) {
+        const sides = Number(sidesStr);
+        const negDieDist = getNegatedDieDistribution(sides);
+        for (let i = 0; i < count; i++) {
+            deltaDist = convolve(deltaDist, negDieDist);
+        }
+    }
+
     let crit = 0;
     let successHope = 0;
     let successFear = 0;
@@ -73,21 +107,31 @@ function calculateDaggerheartStats(modifier, dc) {
     let variance = 0;
     const dist = new Map();
 
-    for (let hope = 1; hope <= 12; hope++) {
-        for (let fear = 1; fear <= 12; fear++) {
-            const total = hope + fear + modifier;
-            const prob = 1 / 144;
-            dist.set(total, (dist.get(total) || 0) + prob);
-            mean += total * prob;
+    const baseProb = 1 / (hopeSides * fearSides);
+    const deltaEntries = Array.from(deltaDist.entries());
 
-            if (hope === fear) {
-                crit += prob;
-            } else if (total >= dc) {
-                if (hope > fear) successHope += prob;
-                else successFear += prob;
-            } else {
-                if (hope > fear) failHope += prob;
-                else failFear += prob;
+    for (let hope = 1; hope <= hopeSides; hope++) {
+        for (let fear = 1; fear <= fearSides; fear++) {
+            const isCrit = hope === fear;
+            const hopeWinsTie = hope > fear;
+            const baseSum = hope + fear + modifier;
+
+            for (const [delta, deltaProb] of deltaEntries) {
+                const total = baseSum + delta;
+                const prob = baseProb * deltaProb;
+
+                dist.set(total, (dist.get(total) || 0) + prob);
+                mean += total * prob;
+
+                if (isCrit) {
+                    crit += prob;
+                } else if (total >= dc) {
+                    if (hopeWinsTie) successHope += prob;
+                    else successFear += prob;
+                } else {
+                    if (hopeWinsTie) failHope += prob;
+                    else failFear += prob;
+                }
             }
         }
     }
@@ -138,6 +182,8 @@ function buildMiniHistogram(dist, dc = null) {
 }
 
 const diceTypes = [4, 6, 8, 10, 12, 20, 100];
+const dualityDieOptions = [6, 8, 10, 12, 20];
+const advDieOptions = [4, 6, 8, 10, 12, 20];
 
 const tabBaseStyle = "flex:1; padding:6px 8px; cursor:pointer; border-radius:4px; border:1px solid #666; font-weight:bold; font-size:12px;";
 const tabActiveStyle = `${tabBaseStyle} background:#d97706; color:#fff; border-color:#f59e0b;`;
@@ -171,10 +217,47 @@ const content = `
   </div>
 
   <!-- Daggerheart Controls -->
-  <div id="daggerheart-controls" style="display:none;">
-    <div style="padding:8px; background:rgba(217, 119, 6, 0.15); border-left:3px solid #f59e0b; border-radius:4px; margin-bottom:8px; font-size:12px; line-height:1.35;">
-      <strong>Daggerheart Duality Roll:</strong> 1d12 (Hope) + 1d12 (Fear) + Modifier vs. Difficulty. Matching dice always score a <strong>Critical Success</strong>.
+  <div id="daggerheart-controls" style="display:none; flex-direction:column; gap:8px;">
+    <!-- Hope & Fear Die Sizes -->
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+      <div style="display:flex; align-items:center; justify-content:space-between; background:rgba(245, 158, 11, 0.12); border:1px solid rgba(245, 158, 11, 0.35); padding:6px 8px; border-radius:6px;">
+        <label for="dh-hope-die" style="font-size:12px;"><strong>✨ Hope Die:</strong></label>
+        <select id="dh-hope-die" style="width:64px; font-weight:bold; text-align:center;">
+          ${dualityDieOptions.map(s => `<option value="${s}" ${s === 12 ? "selected" : ""}>d${s}</option>`).join("")}
+        </select>
+      </div>
+      <div style="display:flex; align-items:center; justify-content:space-between; background:rgba(168, 85, 247, 0.12); border:1px solid rgba(168, 85, 247, 0.35); padding:6px 8px; border-radius:6px;">
+        <label for="dh-fear-die" style="font-size:12px;"><strong>💀 Fear Die:</strong></label>
+        <select id="dh-fear-die" style="width:64px; font-weight:bold; text-align:center;">
+          ${dualityDieOptions.map(s => `<option value="${s}" ${s === 12 ? "selected" : ""}>d${s}</option>`).join("")}
+        </select>
+      </div>
     </div>
+
+    <!-- Per-Die Advantage & Disadvantage Matrix -->
+    <div style="background:rgba(0,0,0,0.15); border:1px solid rgba(255,255,255,0.12); padding:8px; border-radius:6px; display:flex; flex-direction:column; gap:5px;">
+      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:2px;">
+        <strong style="font-size:12px;">Advantage (+dX) & Disadvantage (-dX) Pool</strong>
+        <button type="button" id="dh-clear-adv" style="font-size:10px; padding:2px 6px; cursor:pointer;">Reset Pool</button>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(6, 1fr); gap:4px;">
+        ${advDieOptions.map(d => `
+          <div style="display:flex; flex-direction:column; align-items:center; background:rgba(0,0,0,0.25); border:1px solid rgba(255,255,255,0.12); border-radius:5px; padding:4px 3px; gap:4px;">
+            <strong style="font-size:11px; border-bottom:1px solid rgba(255,255,255,0.15); width:100%; text-align:center; padding-bottom:2px;">d${d}</strong>
+            <div style="display:flex; flex-direction:column; align-items:center; width:100%;">
+              <span style="font-size:9px; color:#4ade80; font-weight:bold;">+Adv</span>
+              <input type="number" class="dh-adv-count" data-sides="${d}" value="0" min="0" max="20" step="1" style="width:90%; height:22px; text-align:center; font-size:12px; font-weight:bold; padding:0;" />
+            </div>
+            <div style="display:flex; flex-direction:column; align-items:center; width:100%;">
+              <span style="font-size:9px; color:#f87171; font-weight:bold;">-Dis</span>
+              <input type="number" class="dh-dis-count" data-sides="${d}" value="0" min="0" max="20" step="1" style="width:90%; height:22px; text-align:center; font-size:12px; font-weight:bold; padding:0;" />
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+
+    <!-- Difficulty Class -->
     <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; background:rgba(0,0,0,0.15); padding:6px 10px; border-radius:6px;">
       <label for="dh-dc"><strong>Difficulty Class (DC):</strong></label>
       <input type="number" id="dh-dc" name="dc" value="14" step="1" style="width:75px; text-align:center; font-weight:bold;" />
@@ -196,8 +279,46 @@ const state = {
     mode: "standard",
     dice: { 4: 0, 6: 2, 8: 0, 10: 0, 12: 0, 20: 0, 100: 0 },
     modifier: 0,
-    dc: 14
+    dc: 14,
+    hopeSides: 12,
+    fearSides: 12,
+    advDice: { 4: 0, 6: 0, 8: 0, 10: 0, 12: 0, 20: 0 },
+    disDice: { 4: 0, 6: 0, 8: 0, 10: 0, 12: 0, 20: 0 }
 };
+
+function getDaggerheartFormulaLabel() {
+    let parts = [`1d${state.hopeSides}[Hope] + 1d${state.fearSides}[Fear]`];
+
+    for (const sides of advDieOptions) {
+        const count = state.advDice[sides] || 0;
+        if (count > 0) parts.push(`+ ${count}d${sides}[Adv]`);
+    }
+    for (const sides of advDieOptions) {
+        const count = state.disDice[sides] || 0;
+        if (count > 0) parts.push(`- ${count}d${sides}[Dis]`);
+    }
+
+    if (state.modifier > 0) parts.push(`+ ${state.modifier}`);
+    else if (state.modifier < 0) parts.push(`- ${Math.abs(state.modifier)}`);
+    return parts.join(" ");
+}
+
+function getDaggerheartShortFormula() {
+    let parts = [`d${state.hopeSides}+d${state.fearSides}`];
+
+    for (const sides of advDieOptions) {
+        const count = state.advDice[sides] || 0;
+        if (count > 0) parts.push(`+${count}d${sides}`);
+    }
+    for (const sides of advDieOptions) {
+        const count = state.disDice[sides] || 0;
+        if (count > 0) parts.push(`-${count}d${sides}`);
+    }
+
+    if (state.modifier > 0) parts.push(`+${state.modifier}`);
+    else if (state.modifier < 0) parts.push(`${state.modifier}`);
+    return parts.join("");
+}
 
 function updatePreview(html) {
     const preview = html.querySelector("#live-preview");
@@ -234,11 +355,11 @@ function updatePreview(html) {
       ${buildMiniHistogram(stats.dist)}
     `;
     } else {
-        const dh = calculateDaggerheartStats(state.modifier, state.dc);
-        const modStr = state.modifier >= 0 ? `+${state.modifier}` : `${state.modifier}`;
+        const dh = calculateDaggerheartStats(state);
+        const shortFormula = getDaggerheartShortFormula();
         preview.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <strong>2d12 ${modStr} vs. DC ${state.dc}</strong>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+        <strong><code>${shortFormula}</code> vs DC ${state.dc}</strong>
         <span style="font-size:11px; opacity:0.8;">μ: ${dh.mean.toFixed(2)} | σ: ${dh.stdDev.toFixed(2)}</span>
       </div>
       <div style="${statGridStyle}">
@@ -269,7 +390,7 @@ await DialogV2.wait({
         title: "Probability & Daggerheart Duality Calculator",
         icon: "fa-solid fa-dice-d20"
     },
-    position: { width: 440 },
+    position: { width: 470 },
     content,
     render: (event, dialog) => {
         const html = dialog.element;
@@ -278,6 +399,7 @@ await DialogV2.wait({
             html.querySelector(`#count-d${d}`).textContent = state.dice[d];
         }
 
+        // Mode tabs
         html.querySelectorAll(".prob-tab-btn").forEach(btn => {
             btn.addEventListener("click", () => {
                 state.mode = btn.dataset.mode;
@@ -286,11 +408,12 @@ await DialogV2.wait({
                 });
 
                 html.querySelector("#standard-controls").style.display = state.mode === "standard" ? "block" : "none";
-                html.querySelector("#daggerheart-controls").style.display = state.mode === "daggerheart" ? "block" : "none";
+                html.querySelector("#daggerheart-controls").style.display = state.mode === "daggerheart" ? "flex" : "none";
                 updatePreview(html);
             });
         });
 
+        // Standard dice counters
         html.querySelectorAll(".inc-die").forEach(btn => {
             btn.addEventListener("click", () => {
                 const s = btn.dataset.sides;
@@ -317,6 +440,50 @@ await DialogV2.wait({
             updatePreview(html);
         });
 
+        // Daggerheart Hope / Fear die sizes
+        html.querySelector("#dh-hope-die").addEventListener("change", (e) => {
+            state.hopeSides = parseInt(e.target.value, 10) || 12;
+            updatePreview(html);
+        });
+
+        html.querySelector("#dh-fear-die").addEventListener("change", (e) => {
+            state.fearSides = parseInt(e.target.value, 10) || 12;
+            updatePreview(html);
+        });
+
+        // Per-die Advantage counts
+        html.querySelectorAll(".dh-adv-count").forEach(input => {
+            input.addEventListener("input", (e) => {
+                const s = e.target.dataset.sides;
+                const val = Math.max(0, Math.min(20, parseInt(e.target.value, 10) || 0));
+                state.advDice[s] = val;
+                updatePreview(html);
+            });
+        });
+
+        // Per-die Disadvantage counts
+        html.querySelectorAll(".dh-dis-count").forEach(input => {
+            input.addEventListener("input", (e) => {
+                const s = e.target.dataset.sides;
+                const val = Math.max(0, Math.min(20, parseInt(e.target.value, 10) || 0));
+                state.disDice[s] = val;
+                updatePreview(html);
+            });
+        });
+
+        // Reset Advantage / Disadvantage pool
+        html.querySelector("#dh-clear-adv").addEventListener("click", () => {
+            for (const d of advDieOptions) {
+                state.advDice[d] = 0;
+                state.disDice[d] = 0;
+            }
+            html.querySelectorAll(".dh-adv-count, .dh-dis-count").forEach(inp => {
+                inp.value = 0;
+            });
+            updatePreview(html);
+        });
+
+        // Modifier & DC
         html.querySelector("#roll-mod").addEventListener("input", (e) => {
             state.modifier = parseInt(e.target.value, 10) || 0;
             updatePreview(html);
@@ -355,15 +522,15 @@ await DialogV2.wait({
             `
                     });
                 } else {
-                    const dh = calculateDaggerheartStats(state.modifier, state.dc);
-                    const modStr = state.modifier >= 0 ? `+${state.modifier}` : `${state.modifier}`;
+                    const dh = calculateDaggerheartStats(state);
+                    const shortFormula = getDaggerheartShortFormula();
                     await ChatMessage.create({
                         content: `
               <div>
-                <h3>⚔️ Daggerheart Duality Odds (2d12 ${modStr} vs DC ${state.dc})</h3>
+                <h3>⚔️ Daggerheart Duality Odds (<code>${shortFormula}</code> vs DC ${state.dc})</h3>
                 <ul>
                   <li><strong>Total Success:</strong> ${(dh.totalSuccess * 100).toFixed(2)}%</li>
-                  <li><strong>Critical Success (Hope = Fear):</strong> ${(dh.crit * 100).toFixed(2)}% (8.33% base)</li>
+                  <li><strong>Critical Success (Hope = Fear):</strong> ${(dh.crit * 100).toFixed(2)}%</li>
                   <li><strong>Success with Hope:</strong> ${(dh.successHope * 100).toFixed(2)}%</li>
                   <li><strong>Success with Fear:</strong> ${(dh.successFear * 100).toFixed(2)}%</li>
                   <li><strong>Mean (μ) / Std. Dev (σ):</strong> ${dh.mean.toFixed(2)} / ${dh.stdDev.toFixed(2)}</li>
@@ -389,11 +556,19 @@ await DialogV2.wait({
                     const roll = await new Roll(formula).evaluate();
                     await roll.toMessage({ flavor: `Standard Hand Roll (${formula})` });
                 } else {
-                    const roll = await new Roll(`1d12[Hope] + 1d12[Fear] + ${state.modifier}`).evaluate();
+                    const rollFormula = getDaggerheartFormulaLabel();
+                    const roll = await new Roll(rollFormula).evaluate();
                     const hope = roll.dice[0].total;
                     const fear = roll.dice[1].total;
-                    let outcome = "";
 
+                    const advSummary = [];
+                    for (const sides of advDieOptions) {
+                        if (state.advDice[sides] > 0) advSummary.push(`+${state.advDice[sides]}d${sides}`);
+                        if (state.disDice[sides] > 0) advSummary.push(`-${state.disDice[sides]}d${sides}`);
+                    }
+                    const poolDetail = advSummary.length ? ` | Pool: <b>${advSummary.join(", ")}</b>` : "";
+
+                    let outcome = "";
                     if (hope === fear) {
                         outcome = `<strong style="color:#d97706;">CRITICAL SUCCESS!</strong> (Gain 1 Hope, clear 1 Stress)`;
                     } else if (roll.total >= state.dc) {
@@ -407,7 +582,7 @@ await DialogV2.wait({
                     }
 
                     await roll.toMessage({
-                        flavor: `⚔️ <strong>Daggerheart Duality Roll</strong> vs DC ${state.dc}<br>Hope: <b>${hope}</b> | Fear: <b>${fear}</b><br>${outcome}`
+                        flavor: `⚔️ <strong>Daggerheart Duality Roll</strong> vs DC ${state.dc}<br>Hope (d${state.hopeSides}): <b>${hope}</b> | Fear (d${state.fearSides}): <b>${fear}</b>${poolDetail}<br>${outcome}`
                     });
                 }
             }
