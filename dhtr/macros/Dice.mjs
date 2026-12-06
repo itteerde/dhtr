@@ -1,7 +1,7 @@
 /**
  * Foundry VTT v14 Probability & Daggerheart Duality Calculator
- * Supports custom Hope/Fear die sizes and per-die-size counts for both
- * Advantage (+dX) and Disadvantage (-dX) dice simultaneously.
+ * Features custom +/- spinner buttons for Advantage/Disadvantage dice,
+ * Difficulty Class, and Flat Modifier.
  */
 
 const { DialogV2 } = foundry.applications.api;
@@ -72,13 +72,7 @@ function calculateStandardStats(diceCounts, modifier) {
     };
 }
 
-/**
- * Exact Daggerheart Duality calculation supporting:
- * - Custom Hope & Fear die sizes
- * - Arbitrary counts of Advantage (+dX) and Disadvantage (-dX) dice per die size
- */
 function calculateDaggerheartStats({ hopeSides, fearSides, advDice, disDice, modifier, dc }) {
-    // Convolve all Advantage (+dX) and Disadvantage (-dX) dice into one net delta distribution
     let deltaDist = new Map([[0, 1]]);
 
     for (const [sidesStr, count] of Object.entries(advDice)) {
@@ -189,6 +183,9 @@ const tabBaseStyle = "flex:1; padding:6px 8px; cursor:pointer; border-radius:4px
 const tabActiveStyle = `${tabBaseStyle} background:#d97706; color:#fff; border-color:#f59e0b;`;
 const tabInactiveStyle = `${tabBaseStyle} background:rgba(0,0,0,0.25); color:inherit;`;
 
+const miniSpinBtn = "width:18px; height:20px; padding:0; line-height:1; cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:bold;";
+const rowSpinBtn = "width:24px; height:24px; padding:0; line-height:1; cursor:pointer; display:flex; align-items:center; justify-content:center; font-weight:bold;";
+
 const content = `
 <div style="display:flex; flex-direction:column; gap:10px; font-size:13px;">
   <!-- Mode Tabs -->
@@ -204,9 +201,9 @@ const content = `
         <div style="display:flex; flex-direction:column; align-items:center; background:rgba(0,0,0,0.2); border:1px solid rgba(255,255,255,0.15); border-radius:6px; padding:6px 4px;">
           <strong style="font-size:12px;">d${d}</strong>
           <div style="display:flex; align-items:center; gap:5px; margin-top:4px;">
-            <button type="button" class="dec-die" data-sides="${d}" style="width:22px; height:22px; line-height:1; padding:0; cursor:pointer; display:flex; align-items:center; justify-content:center;">-</button>
+            <button type="button" class="dec-die" data-sides="${d}" style="${rowSpinBtn}">-</button>
             <span id="count-d${d}" style="font-weight:bold; min-width:16px; text-align:center; font-size:13px;">0</span>
-            <button type="button" class="inc-die" data-sides="${d}" style="width:22px; height:22px; line-height:1; padding:0; cursor:pointer; display:flex; align-items:center; justify-content:center;">+</button>
+            <button type="button" class="inc-die" data-sides="${d}" style="${rowSpinBtn}">+</button>
           </div>
         </div>
       `).join("")}
@@ -234,7 +231,7 @@ const content = `
       </div>
     </div>
 
-    <!-- Per-Die Advantage & Disadvantage Matrix -->
+    <!-- Per-Die Advantage & Disadvantage Matrix with Spinners -->
     <div style="background:rgba(0,0,0,0.15); border:1px solid rgba(255,255,255,0.12); padding:8px; border-radius:6px; display:flex; flex-direction:column; gap:5px;">
       <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:2px;">
         <strong style="font-size:12px;">Advantage (+dX) & Disadvantage (-dX) Pool</strong>
@@ -244,30 +241,50 @@ const content = `
         ${advDieOptions.map(d => `
           <div style="display:flex; flex-direction:column; align-items:center; background:rgba(0,0,0,0.25); border:1px solid rgba(255,255,255,0.12); border-radius:5px; padding:4px 3px; gap:4px;">
             <strong style="font-size:11px; border-bottom:1px solid rgba(255,255,255,0.15); width:100%; text-align:center; padding-bottom:2px;">d${d}</strong>
-            <div style="display:flex; flex-direction:column; align-items:center; width:100%;">
+            
+            <!-- +Adv Spinner -->
+            <div style="display:flex; flex-direction:column; align-items:center; width:100%; gap:1px;">
               <span style="font-size:9px; color:#4ade80; font-weight:bold;">+Adv</span>
-              <input type="number" class="dh-adv-count" data-sides="${d}" value="0" min="0" max="20" step="1" style="width:90%; height:22px; text-align:center; font-size:12px; font-weight:bold; padding:0;" />
+              <div style="display:flex; align-items:center; justify-content:center; gap:2px; width:100%;">
+                <button type="button" class="dh-pool-spin" data-type="adv" data-sides="${d}" data-delta="-1" style="${miniSpinBtn}">-</button>
+                <input type="number" class="dh-adv-count" data-sides="${d}" value="0" min="0" max="20" step="1" style="width:28px; height:20px; text-align:center; font-size:11px; font-weight:bold; padding:0;" />
+                <button type="button" class="dh-pool-spin" data-type="adv" data-sides="${d}" data-delta="1" style="${miniSpinBtn}">+</button>
+              </div>
             </div>
-            <div style="display:flex; flex-direction:column; align-items:center; width:100%;">
+
+            <!-- -Dis Spinner -->
+            <div style="display:flex; flex-direction:column; align-items:center; width:100%; gap:1px;">
               <span style="font-size:9px; color:#f87171; font-weight:bold;">-Dis</span>
-              <input type="number" class="dh-dis-count" data-sides="${d}" value="0" min="0" max="20" step="1" style="width:90%; height:22px; text-align:center; font-size:12px; font-weight:bold; padding:0;" />
+              <div style="display:flex; align-items:center; justify-content:center; gap:2px; width:100%;">
+                <button type="button" class="dh-pool-spin" data-type="dis" data-sides="${d}" data-delta="-1" style="${miniSpinBtn}">-</button>
+                <input type="number" class="dh-dis-count" data-sides="${d}" value="0" min="0" max="20" step="1" style="width:28px; height:20px; text-align:center; font-size:11px; font-weight:bold; padding:0;" />
+                <button type="button" class="dh-pool-spin" data-type="dis" data-sides="${d}" data-delta="1" style="${miniSpinBtn}">+</button>
+              </div>
             </div>
           </div>
         `).join("")}
       </div>
     </div>
 
-    <!-- Difficulty Class -->
+    <!-- Difficulty Class with Spinner -->
     <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; background:rgba(0,0,0,0.15); padding:6px 10px; border-radius:6px;">
       <label for="dh-dc"><strong>Difficulty Class (DC):</strong></label>
-      <input type="number" id="dh-dc" name="dc" value="14" step="1" style="width:75px; text-align:center; font-weight:bold;" />
+      <div style="display:flex; align-items:center; gap:4px;">
+        <button type="button" id="dc-dec" style="${rowSpinBtn}">-</button>
+        <input type="number" id="dh-dc" name="dc" value="14" step="1" style="width:52px; height:24px; text-align:center; font-weight:bold; padding:0;" />
+        <button type="button" id="dc-inc" style="${rowSpinBtn}">+</button>
+      </div>
     </div>
   </div>
 
-  <!-- Shared Modifier -->
+  <!-- Shared Modifier with Spinner -->
   <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; background:rgba(0,0,0,0.15); padding:6px 10px; border-radius:6px;">
     <label for="roll-mod"><strong>Flat Modifier (+/-):</strong></label>
-    <input type="number" id="roll-mod" name="modifier" value="0" step="1" style="width:75px; text-align:center; font-weight:bold;" />
+    <div style="display:flex; align-items:center; gap:4px;">
+      <button type="button" id="mod-dec" style="${rowSpinBtn}">-</button>
+      <input type="number" id="roll-mod" name="modifier" value="0" step="1" style="width:52px; height:24px; text-align:center; font-weight:bold; padding:0;" />
+      <button type="button" id="mod-inc" style="${rowSpinBtn}">+</button>
+    </div>
   </div>
 
   <!-- Live Calculation Preview -->
@@ -390,7 +407,7 @@ await DialogV2.wait({
         title: "Probability & Daggerheart Duality Calculator",
         icon: "fa-solid fa-dice-d20"
     },
-    position: { width: 470 },
+    position: { width: 520 },
     content,
     render: (event, dialog) => {
         const html = dialog.element;
@@ -451,7 +468,23 @@ await DialogV2.wait({
             updatePreview(html);
         });
 
-        // Per-die Advantage counts
+        // Per-die Advantage / Disadvantage Spinners
+        html.querySelectorAll(".dh-pool-spin").forEach(btn => {
+            btn.addEventListener("click", () => {
+                const type = btn.dataset.type; // "adv" or "dis"
+                const sides = btn.dataset.sides;
+                const delta = parseInt(btn.dataset.delta, 10);
+                const targetMap = type === "adv" ? state.advDice : state.disDice;
+                const inputSelector = type === "adv" ? `.dh-adv-count[data-sides="${sides}"]` : `.dh-dis-count[data-sides="${sides}"]`;
+
+                const nextVal = Math.max(0, Math.min(20, (targetMap[sides] || 0) + delta));
+                targetMap[sides] = nextVal;
+                html.querySelector(inputSelector).value = nextVal;
+                updatePreview(html);
+            });
+        });
+
+        // Direct input for Advantage / Disadvantage counts
         html.querySelectorAll(".dh-adv-count").forEach(input => {
             input.addEventListener("input", (e) => {
                 const s = e.target.dataset.sides;
@@ -461,7 +494,6 @@ await DialogV2.wait({
             });
         });
 
-        // Per-die Disadvantage counts
         html.querySelectorAll(".dh-dis-count").forEach(input => {
             input.addEventListener("input", (e) => {
                 const s = e.target.dataset.sides;
@@ -483,14 +515,37 @@ await DialogV2.wait({
             updatePreview(html);
         });
 
-        // Modifier & DC
-        html.querySelector("#roll-mod").addEventListener("input", (e) => {
-            state.modifier = parseInt(e.target.value, 10) || 0;
+        // DC Input & Spinners
+        const dcInput = html.querySelector("#dh-dc");
+        dcInput.addEventListener("input", (e) => {
+            state.dc = parseInt(e.target.value, 10) || 0;
+            updatePreview(html);
+        });
+        html.querySelector("#dc-dec").addEventListener("click", () => {
+            state.dc -= 1;
+            dcInput.value = state.dc;
+            updatePreview(html);
+        });
+        html.querySelector("#dc-inc").addEventListener("click", () => {
+            state.dc += 1;
+            dcInput.value = state.dc;
             updatePreview(html);
         });
 
-        html.querySelector("#dh-dc").addEventListener("input", (e) => {
-            state.dc = parseInt(e.target.value, 10) || 0;
+        // Modifier Input & Spinners
+        const modInput = html.querySelector("#roll-mod");
+        modInput.addEventListener("input", (e) => {
+            state.modifier = parseInt(e.target.value, 10) || 0;
+            updatePreview(html);
+        });
+        html.querySelector("#mod-dec").addEventListener("click", () => {
+            state.modifier -= 1;
+            modInput.value = state.modifier;
+            updatePreview(html);
+        });
+        html.querySelector("#mod-inc").addEventListener("click", () => {
+            state.modifier += 1;
+            modInput.value = state.modifier;
             updatePreview(html);
         });
 
