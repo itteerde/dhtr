@@ -1,5 +1,5 @@
 /**
- * Daggerheart Ship Combat Tracker (DialogV2) - v20
+ * Daggerheart Ship Combat Tracker (DialogV2) - v23
  * GM-Only | Foundry VTT v14
  */
 
@@ -107,6 +107,16 @@ function getActorStress(actor) {
     const value = Number(stressObj.value ?? 0);
     const max = Number(stressObj.max ?? 6) || 1;
     return { value, max };
+}
+
+function getEntryDisposition(entry, activeToken, tokenDoc, actor) {
+    const raw =
+        activeToken?.document?.disposition ??
+        tokenDoc?.disposition ??
+        actor?.prototypeToken?.disposition ??
+        entry.disposition ??
+        CONST.TOKEN_DISPOSITIONS.NEUTRAL;
+    return Number(raw);
 }
 
 function applyFireOp(current, op) {
@@ -232,109 +242,144 @@ function attachFireBackground(dialogEl) {
     };
 }
 
-const MATH_BTN_STYLE = "flex:0 0 26px; height:26px; padding:0; display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:bold;";
+const MATH_BTN_STYLE =
+    "flex:0 0 26px; height:26px; padding:0; display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:bold;";
 
 function buildRowsHTML(entries) {
     if (!entries.length) {
-        return `<div class="sc-empty" style="text-align:center; padding: 20px; opacity: 0.7;">
-      No ships in tracker. Select or target tokens on the scene and click Add above.
-    </div>`;
+        return `
+            <div class="sc-empty" style="text-align:center; padding: 20px; opacity: 0.7;">
+                No ships in tracker. Select or target tokens on the scene and click Add above.
+            </div>
+        `;
     }
 
-    return entries.map((entry, idx) => {
+    const D = CONST.TOKEN_DISPOSITIONS;
+    const buckets = {
+        [D.HOSTILE]: [],
+        [D.FRIENDLY]: [],
+        [D.NEUTRAL]: [],
+        [D.SECRET]: []
+    };
+
+    entries.forEach((entry, idx) => {
         const { tokenDoc, actor } = resolveEntryDocuments(entry);
         const activeToken = findActiveSceneToken(entry);
-        const isControlled = Boolean(activeToken?.controlled);
-        const targetActor = activeToken?.actor ?? actor;
         const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
-        const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
+        const disp = getEntryDisposition(entry, activeToken, tokenDoc, actor);
+        const targetBucket = buckets[disp] ? disp : D.NEUTRAL;
 
-        const hp = getActorHP(targetActor);
-        const hpPct = Math.min(100, Math.max(0, Math.round((hp.value / hp.max) * 100)));
+        buckets[targetBucket].push({ entry, idx, tokenDoc, actor, activeToken, name });
+    });
 
-        const { value, max } = getActorStress(targetActor);
-        const pct = Math.min(100, Math.max(0, Math.round((value / max) * 100)));
+    const sections = [
+        { key: D.HOSTILE, label: "Hostile", color: "#e74c3c" },
+        { key: D.FRIENDLY, label: "Friendly", color: "#2ecc71" },
+        { key: D.NEUTRAL, label: "Neutral", color: "#f1c40f" },
+        { key: D.SECRET, label: "Secret", color: "#9b59b6" }
+    ];
 
-        // Stress delta since last mark
-        const markVal = typeof entry.stressMark === "number" ? entry.stressMark : value;
-        const delta = value - markVal;
-        const deltaText = delta > 0 ? `+${delta}` : `${delta}`;
-        const deltaColor = delta > 0 ? "#ff6b6b" : delta < 0 ? "#51cf66" : "inherit";
-        const deltaOpacity = delta === 0 ? "0.65" : "1";
+    return sections
+        .filter(sec => buckets[sec.key].length > 0)
+        .map(sec => {
+            const headerHTML = `
+                <div class="sc-group-header" style="padding:4px 8px; font-size:11px; font-weight:bold; text-transform:uppercase; letter-spacing:0.6px; color:${sec.color}; background:rgba(0,0,0,0.35); border-top:1px solid rgba(255,255,255,0.12); border-bottom:1px solid rgba(255,255,255,0.12);">
+                    ${sec.label}
+                </div>
+            `;
 
-        const thumbTitle = activeToken
-            ? `${name} — Click to select (Shift-click to toggle multi-select)`
-            : `${name} (Not on current scene)`;
+            const rowsHTML = buckets[sec.key]
+                .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }))
+                .map(({ entry, idx, tokenDoc, actor, activeToken, name }) => {
+                    const isControlled = Boolean(activeToken?.controlled);
+                    const targetActor = activeToken?.actor ?? actor;
+                    const img =
+                        activeToken?.document?.texture?.src ??
+                        tokenDoc?.texture?.src ??
+                        actor?.img ??
+                        "icons/svg/mystery-man.svg";
 
-        const selectionStyle = isControlled
-            ? "border:2px solid #ff6400; box-shadow:0 0 6px rgba(255,100,0,0.8);"
-            : "border:1px solid var(--color-border-light-tertiary);";
+                    const hp = getActorHP(targetActor);
+                    const hpPct = Math.min(100, Math.max(0, Math.round((hp.value / hp.max) * 100)));
 
-        const explodedOverlay = entry.exploded
-            ? `<div class="sc-exploded-line" title="EXPLODED!" style="position:absolute; left:4px; right:4px; top:50%; height:2px; background:#ff2a2a; box-shadow:0 0 6px rgba(255,42,42,0.95); transform:translateY(-50%); pointer-events:none; z-index:5;"></div>`
-            : "";
+                    const { value, max } = getActorStress(targetActor);
+                    const pct = Math.min(100, Math.max(0, Math.round((value / max) * 100)));
 
-        const rowBg = entry.exploded ? "background:rgba(255, 42, 42, 0.12);" : "";
+                    // Stress delta since last mark
+                    const markVal = typeof entry.stressMark === "number" ? entry.stressMark : value;
+                    const delta = value - markVal;
+                    const deltaText = delta > 0 ? `+${delta}` : `${delta}`;
+                    const deltaColor = delta > 0 ? "#ff6b6b" : delta < 0 ? "#51cf66" : "inherit";
+                    const deltaOpacity = delta === 0 ? "0.65" : "1";
 
-        return `
-      <div class="sc-row" data-id="${entry.id ?? idx}" data-index="${idx}" style="position:relative; display:flex; align-items:center; gap:10px; padding:6px; border-bottom:1px solid var(--color-border-light-tertiary); ${rowBg}">
-        ${explodedOverlay}
-        <button type="button" class="sc-select-token" data-index="${idx}" title="${thumbTitle}" style="flex:0 0 38px; width:38px; height:38px; padding:0; border-radius:4px; overflow:hidden; cursor:${activeToken ? "pointer" : "not-allowed"}; opacity:${activeToken ? "1" : "0.55"}; ${selectionStyle}">
-          <img src="${img}" alt="${name}" style="width:100%; height:100%; object-fit:cover; display:block; pointer-events:none;" />
-        </button>
+                    const thumbTitle = activeToken
+                        ? `${name} — Click to select (Shift-click to toggle multi-select)`
+                        : `${name} (Not on current scene)`;
 
-        <div style="flex:1; min-width:90px; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">
-          ${name}
-        </div>
+                    const selectionStyle = isControlled
+                        ? "border:2px solid #ff6400; box-shadow:0 0 6px rgba(255,100,0,0.8);"
+                        : "border:1px solid var(--color-border-light-tertiary);";
 
-        <div style="flex:1; display:flex; align-items:center; gap:6px; min-width:85px;" title="Hit Points: ${hp.value} / ${hp.max} (Explosion threshold: ${getExplosionThreshold(hp.max)})">
-          <span style="font-variant-numeric: tabular-nums; white-space:nowrap;">${hp.value} / ${hp.max}</span>
-          <div style="flex:1; height:12px; background:rgba(0,0,0,0.35); border-radius:6px; overflow:hidden; border:1px solid rgba(255,255,255,0.15);">
-            <div style="width:${hpPct}%; height:100%; background:#c0392b; transition: width 0.2s;"></div>
-          </div>
-        </div>
+                    const explodedOverlay = entry.exploded
+                        ? `<div class="sc-exploded-line" title="EXPLODED!" style="position:absolute; left:4px; right:4px; top:50%; height:2px; background:#ff2a2a; box-shadow:0 0 6px rgba(255,42,42,0.95); transform:translateY(-50%); pointer-events:none; z-index:5;"></div>`
+                        : "";
 
-        <div style="flex:1; display:flex; align-items:center; gap:6px; min-width:85px;" title="Stress: ${value} / ${max}">
-          <span style="font-variant-numeric: tabular-nums; white-space:nowrap;">${value} / ${max}</span>
-          <div style="flex:1; height:12px; background:rgba(0,0,0,0.35); border-radius:6px; overflow:hidden; border:1px solid rgba(255,255,255,0.15);">
-            <div style="width:${pct}%; height:100%; background:#9b59b6; transition: width 0.2s;"></div>
-          </div>
-        </div>
+                    const rowBg = entry.exploded ? "background:rgba(255, 42, 42, 0.12);" : "";
 
-        <div style="display:flex; align-items:center; gap:4px; flex:0 0 64px; justify-content:flex-end;" title="Stress delta since last mark (marked at ${markVal})">
-          <span style="min-width:26px; text-align:right; font-weight:bold; font-variant-numeric:tabular-nums; color:${deltaColor}; opacity:${deltaOpacity};">
-            ${deltaText}
-          </span>
-          <button type="button" class="sc-mark-stress" data-index="${idx}" title="Mark current Stress (${value}) as new baseline" style="flex:0 0 26px; height:26px; padding:0; display:inline-flex; align-items:center; justify-content:center;">
-            <i class="fa-solid fa-stopwatch"></i>
-          </button>
-        </div>
+                    return `
+                        <div class="sc-row" data-id="${entry.id ?? idx}" data-index="${idx}" style="position:relative; display:flex; align-items:center; gap:10px; padding:6px; border-bottom:1px solid var(--color-border-light-tertiary); ${rowBg}">
+                            ${explodedOverlay}
+                            <button type="button" class="sc-select-token" data-index="${idx}" title="${thumbTitle}" style="flex:0 0 38px; width:38px; height:38px; padding:0; border-radius:4px; overflow:hidden; cursor:${activeToken ? "pointer" : "not-allowed"}; opacity:${activeToken ? "1" : "0.55"}; ${selectionStyle}">
+                                <img src="${img}" alt="${name}" style="width:100%; height:100%; object-fit:cover; display:block; pointer-events:none;" />
+                            </button>
 
-        <div style="display:flex; align-items:center; gap:3px;" title="Fire">
-          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="half" title="Halve Fire (÷2)" style="${MATH_BTN_STYLE}">÷2</button>
-          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="dec" title="Decrease Fire (−1)" style="${MATH_BTN_STYLE}">−1</button>
-          <i class="fa-solid fa-fire" style="color:#e67e22; margin:0 2px;"></i>
-          <input type="number" class="sc-fire-input" data-index="${idx}" value="${entry.fire ?? 0}" min="0" style="width:46px; text-align:center;" />
-          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="inc" title="Increase Fire (+1)" style="${MATH_BTN_STYLE}">+1</button>
-          <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="double" title="Double Fire (×2)" style="${MATH_BTN_STYLE}">×2</button>
-        </div>
+                            <div style="flex:1; min-width:90px; font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">
+                                ${name}
+                            </div>
 
-        <button type="button" class="sc-remove-btn" data-index="${idx}" title="Remove" style="flex:0 0 28px; height:28px; padding:0;">
-          <i class="fa-solid fa-trash"></i>
-        </button>
-      </div>
-    `;
-    }).join("");
-}
+                            <div style="flex:1; display:flex; align-items:center; gap:6px; min-width:85px;" title="Hit Points: ${hp.value} / ${hp.max} (Explosion threshold: ${getExplosionThreshold(hp.max)})">
+                                <span style="font-variant-numeric: tabular-nums; white-space:nowrap;">${hp.value} / ${hp.max}</span>
+                                <div style="flex:1; height:12px; background:rgba(0,0,0,0.35); border-radius:6px; overflow:hidden; border:1px solid rgba(255,255,255,0.15);">
+                                    <div style="width:${hpPct}%; height:100%; background:#c0392b; transition: width 0.2s;"></div>
+                                </div>
+                            </div>
 
-function getEntryDisposition(entry, activeToken, tokenDoc, actor) {
-    const raw =
-        activeToken?.document?.disposition ??
-        tokenDoc?.disposition ??
-        actor?.prototypeToken?.disposition ??
-        entry.disposition ??
-        CONST.TOKEN_DISPOSITIONS.NEUTRAL;
-    return Number(raw);
+                            <div style="flex:1; display:flex; align-items:center; gap:6px; min-width:85px;" title="Stress: ${value} / ${max}">
+                                <span style="font-variant-numeric: tabular-nums; white-space:nowrap;">${value} / ${max}</span>
+                                <div style="flex:1; height:12px; background:rgba(0,0,0,0.35); border-radius:6px; overflow:hidden; border:1px solid rgba(255,255,255,0.15);">
+                                    <div style="width:${pct}%; height:100%; background:#9b59b6; transition: width 0.2s;"></div>
+                                </div>
+                            </div>
+
+                            <div style="display:flex; align-items:center; gap:4px; flex:0 0 64px; justify-content:flex-end;" title="Stress delta since last mark (marked at ${markVal})">
+                                <span style="min-width:26px; text-align:right; font-weight:bold; font-variant-numeric:tabular-nums; color:${deltaColor}; opacity:${deltaOpacity};">
+                                    ${deltaText}
+                                </span>
+                                <button type="button" class="sc-mark-stress" data-index="${idx}" title="Mark current Stress (${value}) as new baseline" style="flex:0 0 26px; height:26px; padding:0; display:inline-flex; align-items:center; justify-content:center;">
+                                    <i class="fa-solid fa-stopwatch"></i>
+                                </button>
+                            </div>
+
+                            <div style="display:flex; align-items:center; gap:3px;" title="Fire">
+                                <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="half" title="Halve Fire (÷2)" style="${MATH_BTN_STYLE}">÷2</button>
+                                <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="dec" title="Decrease Fire (−1)" style="${MATH_BTN_STYLE}">−1</button>
+                                <i class="fa-solid fa-fire" style="color:#e67e22; margin:0 2px;"></i>
+                                <input type="number" class="sc-fire-input" data-index="${idx}" value="${entry.fire ?? 0}" min="0" style="width:46px; text-align:center;" />
+                                <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="inc" title="Increase Fire (+1)" style="${MATH_BTN_STYLE}">+1</button>
+                                <button type="button" class="sc-fire-mod" data-index="${idx}" data-op="double" title="Double Fire (×2)" style="${MATH_BTN_STYLE}">×2</button>
+                            </div>
+
+                            <button type="button" class="sc-remove-btn" data-index="${idx}" title="Remove" style="flex:0 0 28px; height:28px; padding:0;">
+                                <i class="fa-solid fa-trash"></i>
+                            </button>
+                        </div>
+                    `;
+                })
+                .join("");
+
+            return headerHTML + rowsHTML;
+        })
+        .join("");
 }
 
 function buildChatCardHTML(entries) {
@@ -351,11 +396,12 @@ function buildChatCardHTML(entries) {
         const activeToken = findActiveSceneToken(entry);
         const disp = getEntryDisposition(entry, activeToken, tokenDoc, actor);
 
-        // Exclude Secret disposition
+        // Exclude Secret disposition from public status card
         if (disp === D.SECRET) continue;
 
+        const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
         const targetBucket = buckets[disp] ? disp : D.NEUTRAL;
-        buckets[targetBucket].push({ entry, tokenDoc, actor, activeToken });
+        buckets[targetBucket].push({ entry, tokenDoc, actor, activeToken, name });
     }
 
     const sections = [
@@ -368,44 +414,49 @@ function buildChatCardHTML(entries) {
         .filter(sec => buckets[sec.key].length > 0)
         .map(sec => {
             const sectionHeader = `
-        <tr>
-          <th colspan="3" style="padding:4px 6px; text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:0.5px; color:${sec.color}; background:rgba(0,0,0,0.22); border-top:1px solid rgba(128,128,128,0.35); border-bottom:1px solid rgba(128,128,128,0.25);">
-            ${sec.label}
-          </th>
-        </tr>
-      `;
+                <tr>
+                    <th colspan="3" style="padding:4px 6px; text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:0.5px; color:${sec.color}; background:rgba(0,0,0,0.22); border-top:1px solid rgba(128,128,128,0.35); border-bottom:1px solid rgba(128,128,128,0.25);">
+                        ${sec.label}
+                    </th>
+                </tr>
+            `;
 
-            const rows = buckets[sec.key].sort((a, b) => a.actor.name.toLowerCase().localeCompare(b.actor.name.toLowerCase())).map(({ entry, tokenDoc, actor, activeToken }) => {
-                const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
-                const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
-                const { value } = getActorStress(activeToken?.actor ?? actor);
+            const rows = buckets[sec.key]
+                .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }))
+                .map(({ entry, tokenDoc, actor, activeToken, name }) => {
+                    const img =
+                        activeToken?.document?.texture?.src ??
+                        tokenDoc?.texture?.src ??
+                        actor?.img ??
+                        "icons/svg/mystery-man.svg";
+                    const { value } = getActorStress(activeToken?.actor ?? actor);
 
-                const markVal = typeof entry.stressMark === "number" ? entry.stressMark : value;
-                const casualties = value - markVal;
-                const casualtiesText = casualties > 0 ? `+${casualties}` : `${casualties}`;
-                const casualtiesColor = casualties > 0 ? "#e74c3c" : casualties < 0 ? "#27ae60" : "inherit";
+                    const markVal = typeof entry.stressMark === "number" ? entry.stressMark : value;
+                    const casualties = value - markVal;
+                    const casualtiesText = casualties > 0 ? `+${casualties}` : `${casualties}`;
+                    const casualtiesColor = casualties > 0 ? "#e74c3c" : casualties < 0 ? "#27ae60" : "inherit";
 
-                const fire = Number(entry.fire) || 0;
-                const fireColor = fire > 0 ? "#e74c3c" : "inherit";
+                    const fire = Number(entry.fire) || 0;
+                    const fireColor = fire > 0 ? "#e74c3c" : "inherit";
 
-                return `
-          <tr style="border-bottom:1px solid rgba(128,128,128,0.2);">
-            <td style="padding:4px 6px;">
-              <div style="display:flex; align-items:center; gap:6px; font-weight:bold; font-size:12px;">
-                <img src="${img}" style="width:22px; height:22px; object-fit:cover; border-radius:3px; flex:0 0 22px; border:none;" />
-                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">${name}</span>
-              </div>
-            </td>
-            <td style="padding:4px 6px; text-align:center; font-weight:bold; font-variant-numeric:tabular-nums; color:${casualtiesColor};" title="Casualties (Stress delta since last mark)">
-              ${casualtiesText}
-            </td>
-            <td style="padding:4px 6px; text-align:center; font-weight:bold; font-variant-numeric:tabular-nums; color:${fireColor};" title="Fire">
-              ${fire}
-            </td>
-          </tr>
-        `;
-            }).join("");
-
+                    return `
+                        <tr style="border-bottom:1px solid rgba(128,128,128,0.2);">
+                            <td style="padding:4px 6px;">
+                                <div style="display:flex; align-items:center; gap:6px; font-weight:bold; font-size:12px;">
+                                    <img src="${img}" style="width:22px; height:22px; object-fit:cover; border-radius:3px; flex:0 0 22px; border:none;" />
+                                    <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">${name}</span>
+                                </div>
+                            </td>
+                            <td style="padding:4px 6px; text-align:center; font-weight:bold; font-variant-numeric:tabular-nums; color:${casualtiesColor};" title="Casualties (Stress delta since last mark)">
+                                ${casualtiesText}
+                            </td>
+                            <td style="padding:4px 6px; text-align:center; font-weight:bold; font-variant-numeric:tabular-nums; color:${fireColor};" title="Fire">
+                                ${fire}
+                            </td>
+                        </tr>
+                    `;
+                })
+                .join("");
 
             return sectionHeader + rows;
         })
@@ -413,79 +464,90 @@ function buildChatCardHTML(entries) {
 
     if (!bodyHTML) {
         return `
-      <div class="daggerheart-ship-combat-card" style="font-size:12px;">
-        <div style="font-weight:bold; padding-bottom:4px; border-bottom:1px solid rgba(128,128,128,0.4);">
-          <i class="fa-solid fa-anchor"></i> Ship Combat Status
-        </div>
-        <div style="padding:6px 0; opacity:0.75;">No visible vessels to report.</div>
-      </div>
-    `;
+            <div class="daggerheart-ship-combat-card" style="font-size:12px;">
+                <div style="font-weight:bold; padding-bottom:4px; border-bottom:1px solid rgba(128,128,128,0.4);">
+                    <i class="fa-solid fa-anchor"></i> Ship Combat Status
+                </div>
+                <div style="padding:6px 0; opacity:0.75;">No visible vessels to report.</div>
+            </div>
+        `;
     }
 
     return `
-    <div class="daggerheart-ship-combat-card" style="font-size:12px;">
-      <div style="font-weight:bold; padding-bottom:4px; margin-bottom:2px;">
-        <i class="fa-solid fa-anchor"></i> Ship Combat Status
-      </div>
-      <table style="width:100%; border-collapse:collapse; margin:0; background:transparent;">
-        <thead>
-          <tr style="border-bottom:1px solid rgba(128,128,128,0.45); font-size:12px;">
-            <th style="padding:4px 6px; text-align:left;">Vessel</th>
-            <th style="padding:4px 6px; text-align:center; width:48px;" title="Casualties"><i class="fa-solid fa-skull"></i></th>
-            <th style="padding:4px 6px; text-align:center; width:48px;" title="Fire"><i class="fa-solid fa-fire" style="color:#e67e22;"></i></th>
-          </tr>
-        </thead>
-        <tbody>
-          ${bodyHTML}
-        </tbody>
-      </table>
-    </div>
-  `;
+        <div class="daggerheart-ship-combat-card" style="font-size:12px;">
+            <div style="font-weight:bold; padding-bottom:4px; margin-bottom:2px;">
+                <i class="fa-solid fa-anchor"></i> Ship Combat Status
+            </div>
+            <table style="width:100%; border-collapse:collapse; margin:0; background:transparent;">
+                <thead>
+                    <tr style="border-bottom:1px solid rgba(128,128,128,0.45); font-size:12px;">
+                        <th style="padding:4px 6px; text-align:left;">Vessel</th>
+                        <th style="padding:4px 6px; text-align:center; width:48px;" title="Casualties"><i class="fa-solid fa-skull"></i></th>
+                        <th style="padding:4px 6px; text-align:center; width:48px;" title="Fire"><i class="fa-solid fa-fire" style="color:#e67e22;"></i></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${bodyHTML}
+                </tbody>
+            </table>
+        </div>
+    `;
 }
 
 function buildExplodedChatTableHTML(explodedEntries) {
-    const tableRows = explodedEntries.map(entry => {
-        const { tokenDoc, actor } = resolveEntryDocuments(entry);
-        const activeToken = findActiveSceneToken(entry);
-        const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
-        const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
+    const resolvedItems = explodedEntries
+        .map(entry => {
+            const { tokenDoc, actor } = resolveEntryDocuments(entry);
+            const activeToken = findActiveSceneToken(entry);
+            const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
+            const img =
+                activeToken?.document?.texture?.src ??
+                tokenDoc?.texture?.src ??
+                actor?.img ??
+                "icons/svg/mystery-man.svg";
+            return { name, img };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
 
-        return `
-      <tr style="border-bottom:1px solid rgba(139, 0, 0, 0.35);">
-        <td style="padding:4px 6px; display:flex; align-items:center; gap:6px; font-weight:bold;">
-          <img src="${img}" style="width:22px; height:22px; object-fit:cover; border-radius:3px; border:1px solid #8b0000;" />
-          <span>${name}</span>
-        </td>
-        <td style="padding:4px 6px; text-align:right; font-weight:bold; color:#ff3b3b; text-transform:uppercase; letter-spacing:0.5px;">
-          <i class="fa-solid fa-burst"></i> Exploded
-        </td>
-      </tr>
-    `;
-    }).join("");
+    const tableRows = resolvedItems
+        .map(
+            ({ name, img }) => `
+                <tr style="border-bottom:1px solid rgba(139, 0, 0, 0.35);">
+                    <td style="padding:4px 6px; display:flex; align-items:center; gap:6px; font-weight:bold;">
+                        <img src="${img}" style="width:22px; height:22px; object-fit:cover; border-radius:3px; border:1px solid #8b0000;" />
+                        <span>${name}</span>
+                    </td>
+                    <td style="padding:4px 6px; text-align:right; font-weight:bold; color:#ff3b3b; text-transform:uppercase; letter-spacing:0.5px;">
+                        <i class="fa-solid fa-burst"></i> Exploded
+                    </td>
+                </tr>
+            `
+        )
+        .join("");
 
     return `
-    <div class="daggerheart-vamp-explosions-card" style="border:1px solid #7a0019; border-radius:5px; overflow:hidden; background:linear-gradient(180deg, rgba(60, 0, 15, 0.92), rgba(20, 4, 8, 0.95)); color:#f3e6e8; font-size:12px;">
-      <div style="padding:6px 8px; background:linear-gradient(90deg, #4a0010, #80001c); border-bottom:1px solid #a30024;">
-        <div style="font-weight:bold; font-size:13px; letter-spacing:0.6px; color:#ffccd5; text-transform:uppercase;">
-          <i class="fa-solid fa-fangs"></i><i class="fa-solid fa-skull-crossbones"></i> Feast of Splinters &amp; Ash
+        <div class="daggerheart-vamp-explosions-card" style="border:1px solid #7a0019; border-radius:5px; overflow:hidden; background:linear-gradient(180deg, rgba(60, 0, 15, 0.92), rgba(20, 4, 8, 0.95)); color:#f3e6e8; font-size:12px;">
+            <div style="padding:6px 8px; background:linear-gradient(90deg, #4a0010, #80001c); border-bottom:1px solid #a30024;">
+                <div style="font-weight:bold; font-size:13px; letter-spacing:0.6px; color:#ffccd5; text-transform:uppercase;">
+                    <i class="fa-solid fa-fangs"></i><i class="fa-solid fa-skull-crossbones"></i> Feast of Splinters &amp; Ash
+                </div>
+                <div style="font-size:10px; font-style:italic; color:#e0a8b3; margin-top:2px;">
+                    "How sweet the scent of burning timber and boiling blood upon the dark tide..."
+                </div>
+            </div>
+            <table style="width:100%; border-collapse:collapse; margin:0; background:transparent;">
+                <thead>
+                    <tr style="background:rgba(128, 0, 28, 0.35); border-bottom:1px solid rgba(255, 77, 109, 0.3); font-size:11px; color:#ffb3c1;">
+                        <th style="padding:4px 6px; text-align:left;">Vessel</th>
+                        <th style="padding:4px 6px; text-align:right;">Fate</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${tableRows}
+                </tbody>
+            </table>
         </div>
-        <div style="font-size:10px; font-style:italic; color:#e0a8b3; margin-top:2px;">
-          "How sweet the scent of burning timber and boiling blood upon the dark tide..."
-        </div>
-      </div>
-      <table style="width:100%; border-collapse:collapse; margin:0; background:transparent;">
-        <thead>
-          <tr style="background:rgba(128, 0, 28, 0.35); border-bottom:1px solid rgba(255, 77, 109, 0.3); font-size:11px; color:#ffb3c1;">
-            <th style="padding:4px 6px; text-align:left;">Vessel</th>
-            <th style="padding:4px 6px; text-align:right;">Fate</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${tableRows}
-        </tbody>
-      </table>
-    </div>
-  `;
+    `;
 }
 
 async function openShipCombatDialog() {
@@ -498,71 +560,72 @@ async function openShipCombatDialog() {
     let explosionLogEntries = [];
 
     const contentHTML = `
-    <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; min-width:720px;">
-      <div style="display:flex; gap:6px; justify-content:space-between; padding-bottom:6px; border-bottom:1px solid var(--color-border-light-primary);">
-        <div style="display:flex; gap:6px;">
-          <button type="button" class="sc-add-selected"><i class="fa-solid fa-object-group"></i> Add Selected</button>
-          <button type="button" class="sc-add-targeted"><i class="fa-solid fa-crosshairs"></i> Add Targeted</button>
+        <div id="ship-combat-tracker" style="display:flex; flex-direction:column; gap:8px; flex:1 1 auto; height:100%; min-height:0; overflow:hidden;">
+            <div style="flex:0 0 auto; display:flex; gap:6px; justify-content:space-between; padding-bottom:6px; border-bottom:1px solid var(--color-border-light-primary);">
+                <div style="display:flex; gap:6px;">
+                    <button type="button" class="sc-add-selected"><i class="fa-solid fa-object-group"></i> Add Selected</button>
+                    <button type="button" class="sc-add-targeted"><i class="fa-solid fa-crosshairs"></i> Add Targeted</button>
+                </div>
+                <div style="display:flex; gap:6px;">
+                    <button type="button" class="sc-post-chat" title="Post compact ship combat status to chat"><i class="fa-solid fa-comment-dots"></i> Post to Chat</button>
+                    <button type="button" class="sc-clear-all" style="color:#e74c3c;"><i class="fa-solid fa-broom"></i> Clear</button>
+                </div>
+            </div>
+
+            <div class="sc-list" style="flex:1 1 0; min-height:60px; overflow-y:auto;">
+                ${buildRowsHTML(state.entries)}
+            </div>
+
+            <div class="sc-bulk-bar" style="flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 6px 2px 6px; margin-top:2px; border-top:1px solid var(--color-border-light-primary);">
+                <div style="display:flex; align-items:center; gap:6px;">
+                    <button type="button" class="sc-select-all" title="Select all tracked ships on current scene"><i class="fa-solid fa-check-double"></i> Select All</button>
+                    <button type="button" class="sc-deselect-all" title="Deselect all tokens on scene"><i class="fa-regular fa-square"></i> Deselect All</button>
+                </div>
+
+                <div style="display:flex; align-items:center; gap:10px; padding-right:38px;">
+                    <div style="display:flex; align-items:center; gap:4px;" title="Mark current Stress as new baseline for all selected ships">
+                        <span style="font-size:12px; opacity:0.8;">Selected:</span>
+                        <button type="button" class="sc-bulk-mark-stress" style="height:26px; padding:0 8px; display:inline-flex; align-items:center; gap:4px; font-size:12px;">
+                            <i class="fa-solid fa-stopwatch"></i> Mark Stress
+                        </button>
+                    </div>
+
+                    <div style="display:flex; align-items:center; gap:3px;" title="Apply Fire math to all currently selected ships">
+                        <button type="button" class="sc-bulk-fire-mod" data-op="half" title="Halve Fire on selected (÷2)" style="${MATH_BTN_STYLE}">÷2</button>
+                        <button type="button" class="sc-bulk-fire-mod" data-op="dec" title="Decrease Fire on selected (−1)" style="${MATH_BTN_STYLE}">−1</button>
+                        <i class="fa-solid fa-fire" style="color:#e67e22; margin:0 6px;"></i>
+                        <button type="button" class="sc-bulk-fire-mod" data-op="inc" title="Increase Fire on selected (+1)" style="${MATH_BTN_STYLE}">+1</button>
+                        <button type="button" class="sc-bulk-fire-mod" data-op="double" title="Double Fire on selected (×2)" style="${MATH_BTN_STYLE}">×2</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="sc-explosions-bar" style="flex:0 0 auto; display:flex; flex-direction:column; gap:6px; padding:6px 6px 2px 6px; border-top:1px solid var(--color-border-light-primary);">
+                <div style="display:flex; align-items:center; gap:6px;">
+                    <button type="button" class="sc-roll-explosions" style="flex:1; font-weight:bold; color:#ff6b6b;" title="Roll 1d6 + Fire vs explosion threshold for all selected ships">
+                        <i class="fa-solid fa-burst"></i> Explosions!
+                    </button>
+                    <button type="button" class="sc-post-explosions-chat" style="flex:0 0 auto; font-weight:bold; color:#ff8fa3;" title="Post exploded vessels table to chat">
+                        <i class="fa-solid fa-skull-crossbones"></i> Post Exploded
+                    </button>
+                </div>
+
+                <details class="sc-explosion-log-wrap" style="border:1px solid var(--color-border-light-tertiary); border-radius:4px; background:rgba(0,0,0,0.45); padding:4px 8px;">
+                    <summary style="display:flex; align-items:center; justify-content:space-between; cursor:pointer; user-select:none; font-family:monospace; font-size:11px; opacity:0.9;">
+                        <span class="sc-explosion-log-label"><i class="fa-solid fa-terminal"></i> Explosion Log (0)</span>
+                        <button type="button" class="sc-clear-explosion-log" title="Empty Explosion Log" style="flex:0 0 22px; width:22px; height:22px; padding:0; display:inline-flex; align-items:center; justify-content:center; font-size:11px;">
+                            <i class="fa-solid fa-trash"></i>
+                        </button>
+                    </summary>
+                    <pre class="sc-explosion-log" style="margin:6px 0 2px 0; padding:6px; max-height:150px; overflow:auto; font-family:monospace; font-size:11px; line-height:1.45; background:rgba(0,0,0,0.55); border-radius:3px; white-space:pre;">No explosion checks rolled yet.</pre>
+                </details>
+            </div>
         </div>
-        <div style="display:flex; gap:6px;">
-          <button type="button" class="sc-post-chat" title="Post compact ship combat status to chat"><i class="fa-solid fa-comment-dots"></i> Post to Chat</button>
-          <button type="button" class="sc-clear-all" style="color:#e74c3c;"><i class="fa-solid fa-broom"></i> Clear</button>
-        </div>
-      </div>
-
-      <div class="sc-list" style="max-height:400px; overflow-y:auto;">
-        ${buildRowsHTML(state.entries)}
-      </div>
-
-      <div class="sc-bulk-bar" style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 6px 2px 6px; margin-top:2px; border-top:1px solid var(--color-border-light-primary);">
-        <div style="display:flex; align-items:center; gap:6px;">
-          <button type="button" class="sc-select-all" title="Select all tracked ships on current scene"><i class="fa-solid fa-check-double"></i> Select All</button>
-          <button type="button" class="sc-deselect-all" title="Deselect all tokens on scene"><i class="fa-regular fa-square"></i> Deselect All</button>
-        </div>
-
-        <div style="display:flex; align-items:center; gap:10px; padding-right:38px;">
-          <div style="display:flex; align-items:center; gap:4px;" title="Mark current Stress as new baseline for all selected ships">
-            <span style="font-size:12px; opacity:0.8;">Selected:</span>
-            <button type="button" class="sc-bulk-mark-stress" style="height:26px; padding:0 8px; display:inline-flex; align-items:center; gap:4px; font-size:12px;">
-              <i class="fa-solid fa-stopwatch"></i> Mark Stress
-            </button>
-          </div>
-
-          <div style="display:flex; align-items:center; gap:3px;" title="Apply Fire math to all currently selected ships">
-            <button type="button" class="sc-bulk-fire-mod" data-op="half" title="Halve Fire on selected (÷2)" style="${MATH_BTN_STYLE}">÷2</button>
-            <button type="button" class="sc-bulk-fire-mod" data-op="dec" title="Decrease Fire on selected (−1)" style="${MATH_BTN_STYLE}">−1</button>
-            <i class="fa-solid fa-fire" style="color:#e67e22; margin:0 6px;"></i>
-            <button type="button" class="sc-bulk-fire-mod" data-op="inc" title="Increase Fire on selected (+1)" style="${MATH_BTN_STYLE}">+1</button>
-            <button type="button" class="sc-bulk-fire-mod" data-op="double" title="Double Fire on selected (×2)" style="${MATH_BTN_STYLE}">×2</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="sc-explosions-bar" style="display:flex; flex-direction:column; gap:6px; padding:6px 6px 2px 6px; border-top:1px solid var(--color-border-light-primary);">
-        <div style="display:flex; align-items:center; gap:6px;">
-          <button type="button" class="sc-roll-explosions" style="flex:1; font-weight:bold; color:#ff6b6b;" title="Roll 1d6 + Fire vs explosion threshold for all selected ships">
-            <i class="fa-solid fa-burst"></i> Explosions!
-          </button>
-          <button type="button" class="sc-post-explosions-chat" style="flex:0 0 auto; font-weight:bold; color:#ff8fa3;" title="Post exploded vessels table to chat">
-            <i class="fa-solid fa-skull-crossbones"></i> Post Exploded
-          </button>
-        </div>
-
-        <details class="sc-explosion-log-wrap" style="border:1px solid var(--color-border-light-tertiary); border-radius:4px; background:rgba(0,0,0,0.45); padding:4px 8px;">
-          <summary style="display:flex; align-items:center; justify-content:space-between; cursor:pointer; user-select:none; font-family:monospace; font-size:11px; opacity:0.9;">
-            <span class="sc-explosion-log-label"><i class="fa-solid fa-terminal"></i> Explosion Log (0)</span>
-            <button type="button" class="sc-clear-explosion-log" title="Empty Explosion Log" style="flex:0 0 22px; width:22px; height:22px; padding:0; display:inline-flex; align-items:center; justify-content:center; font-size:11px;">
-              <i class="fa-solid fa-trash"></i>
-            </button>
-          </summary>
-          <pre class="sc-explosion-log" style="margin:6px 0 2px 0; padding:6px; max-height:150px; overflow:auto; font-family:monospace; font-size:11px; line-height:1.45; background:rgba(0,0,0,0.55); border-radius:3px; white-space:pre;">No explosion checks rolled yet.</pre>
-        </details>
-      </div>
-    </div>
-  `;
+    `;
 
     const dialog = new DialogV2({
         window: { title: "Daggerheart — Ship Combat", resizable: true },
+        position: { width: 760, height: 560 },
         content: contentHTML,
         buttons: [
             {
@@ -575,6 +638,35 @@ async function openShipCombatDialog() {
 
     dialog.addEventListener("render", () => {
         const html = dialog.element;
+        const trackerEl = html.querySelector("#ship-combat-tracker");
+        const windowContent = html.querySelector(".window-content");
+
+        // Ensure every wrapper between .window-content and #ship-combat-tracker
+        // participates in a constrained flex column (min-height: 0) so .sc-list
+        // expands when enlarged AND scrolls when shrunk.
+        if (windowContent) {
+            windowContent.style.display = "flex";
+            windowContent.style.flexDirection = "column";
+            windowContent.style.flex = "1 1 auto";
+            windowContent.style.minHeight = "0";
+            windowContent.style.overflow = "hidden";
+        }
+
+        let parent = trackerEl?.parentElement;
+        while (parent && parent !== windowContent) {
+            parent.style.display = "flex";
+            parent.style.flexDirection = "column";
+            parent.style.flex = "1 1 auto";
+            parent.style.minHeight = "0";
+            parent.style.overflow = "hidden";
+            parent = parent.parentElement;
+        }
+
+        const dialogFooter = html.querySelector(".form-footer, footer");
+        if (dialogFooter) {
+            dialogFooter.style.flex = "0 0 auto";
+        }
+
         const listEl = html.querySelector(".sc-list");
         const logPreEl = html.querySelector(".sc-explosion-log");
         const logLabelEl = html.querySelector(".sc-explosion-log-label");
@@ -678,6 +770,7 @@ async function openShipCombatDialog() {
                         tokenId: t.id,
                         actorId: t.actor.id,
                         actorLink: isLinked,
+                        disposition: Number(t.document.disposition ?? CONST.TOKEN_DISPOSITIONS.NEUTRAL),
                         name: t.name,
                         stressMark: initialStress,
                         fire: 0,
@@ -882,7 +975,12 @@ async function openShipCombatDialog() {
                 return ui.notifications.info("No tracked ships are currently selected on the scene.");
             }
 
-            const timestamp = new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+            const timestamp = new Date().toLocaleTimeString([], {
+                hour12: false,
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit"
+            });
             explosionLogEntries.push({ type: "separator", timestamp, count: selectedItems.length });
 
             for (const { entry, token } of selectedItems) {
