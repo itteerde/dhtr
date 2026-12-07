@@ -1,7 +1,9 @@
 /**
- * Foundry VTT v14 Probability & Daggerheart Duality Calculator
- * Features custom +/- spinner buttons for Advantage/Disadvantage dice,
- * Difficulty Class, and Flat Modifier.
+ * Foundry VTT v14 Probability & Daggerheart Duality + Countdown Calculator
+ * Features three dedicated tabs:
+ *  1. Daggerheart Test (Duality roll probabilities & DC distribution)
+ *  2. Daggerheart Countdown (Markov roll-count average & distribution)
+ *  3. Standard Hand (Multi-die pool probabilities)
  */
 
 const { DialogV2 } = foundry.applications.api;
@@ -148,18 +150,118 @@ function calculateDaggerheartStats({ hopeSides, fearSides, advDice, disDice, mod
     };
 }
 
-function buildMiniHistogram(dist, dc = null) {
+/**
+ * Exact discrete-time Markov chain for Daggerheart Countdown completion.
+ * Crit: -3 | Success w/ Hope: -2 | Success w/ Fear: -1 | Fail w/ Hope: 0 | Fail w/ Fear: +1 (if enabled) or 0
+ */
+function calculateCountdownStats(dhStats, startValue, failFearIncreases = false, capAtStart = true) {
+    const start = Math.max(1, Math.floor(startValue));
+    const { crit, successHope, successFear, failHope, failFear } = dhStats;
+    const progressProb = crit + successHope + successFear;
+
+    if (progressProb <= 1e-12) {
+        return {
+            impossible: true,
+            meanRolls: Infinity,
+            stdDevRolls: Infinity,
+            medianRoll: Infinity,
+            p90Roll: Infinity,
+            rollDist: new Map()
+        };
+    }
+
+    const maxState = failFearIncreases ? (capAtStart ? start : start + 25) : start;
+    let stateProbs = new Float64Array(maxState + 1);
+    stateProbs[start] = 1.0;
+
+    const rollDist = new Map();
+    let meanRolls = 0;
+    let secondMoment = 0;
+    let cumProb = 0;
+    let medianRoll = null;
+    let p90Roll = null;
+
+    const maxSteps = 500;
+    for (let step = 1; step <= maxSteps; step++) {
+        const nextProbs = new Float64Array(maxState + 1);
+        let newlyFinished = 0;
+
+        for (let c = 1; c <= maxState; c++) {
+            const p = stateProbs[c];
+            if (p <= 0) continue;
+
+            // Crit: -3
+            const cCrit = Math.max(0, c - 3);
+            if (cCrit === 0) newlyFinished += p * crit;
+            else nextProbs[cCrit] += p * crit;
+
+            // Success with Hope: -2
+            const cSH = Math.max(0, c - 2);
+            if (cSH === 0) newlyFinished += p * successHope;
+            else nextProbs[cSH] += p * successHope;
+
+            // Success with Fear: -1
+            const cSF = Math.max(0, c - 1);
+            if (cSF === 0) newlyFinished += p * successFear;
+            else nextProbs[cSF] += p * successFear;
+
+            // Failure with Hope: 0
+            nextProbs[c] += p * failHope;
+
+            // Failure with Fear: +1 or 0
+            const cFF = failFearIncreases ? Math.min(maxState, c + 1) : c;
+            nextProbs[cFF] += p * failFear;
+        }
+
+        if (newlyFinished > 1e-9) {
+            rollDist.set(step, newlyFinished);
+        }
+
+        meanRolls += step * newlyFinished;
+        secondMoment += step * step * newlyFinished;
+        cumProb += newlyFinished;
+
+        if (medianRoll === null && cumProb >= 0.5) medianRoll = step;
+        if (p90Roll === null && cumProb >= 0.9) p90Roll = step;
+
+        stateProbs = nextProbs;
+        if (cumProb >= 0.999999) break;
+    }
+
+    const variance = Math.max(0, secondMoment - meanRolls * meanRolls);
+
+    return {
+        impossible: false,
+        meanRolls,
+        stdDevRolls: Math.sqrt(variance),
+        medianRoll: medianRoll ?? ">500",
+        p90Roll: p90Roll ?? ">500",
+        rollDist
+    };
+}
+
+function buildMiniHistogram(dist, dc = null, customLabels = null) {
     const entries = Array.from(dist.entries()).sort((a, b) => a[0] - b[0]);
-    if (entries.length <= 1) return "";
+    if (entries.length === 0) return "";
+    if (entries.length === 1 && dc === null && !customLabels) return "";
     const maxProb = Math.max(...entries.map(([, p]) => p));
 
     const bars = entries.map(([val, prob]) => {
         const heightPct = Math.max(4, Math.round((prob / maxProb) * 100));
-        const isSuccess = dc !== null && val >= dc;
-        const color = dc === null ? "#4b8bbe" : (isSuccess ? "#2e8b57" : "#b24c4c");
-        const title = `${val}: ${(prob * 100).toFixed(2)}%`;
-        return `<div title="${title}" style="flex:1; background:${color}; height:${heightPct}%; min-width:2px; border-radius:2px 2px 0 0;"></div>`;
+        let color = "#4b8bbe";
+        if (customLabels?.barColor) {
+            color = customLabels.barColor;
+        } else if (dc !== null) {
+            color = val >= dc ? "#2e8b57" : "#b24c4c";
+        }
+        const unit = customLabels?.unit ? ` ${customLabels.unit}` : "";
+        const title = `${val}${unit}: ${(prob * 100).toFixed(2)}%`;
+        return `<div title="${title}" style="flex:1; background:${color}; height:${heightPct}%; min-width:3px; border-radius:2px 2px 0 0;"></div>`;
     }).join("");
+
+    const leftLabel = customLabels?.left ?? `Min: ${entries[0][0]}`;
+    const centerLabel = customLabels?.center ?? "Distribution";
+    const rightLabel = customLabels?.right ?? `Max: ${entries[entries.length - 1][0]}`;
 
     return `
     <div style="margin-top:8px;">
@@ -167,9 +269,9 @@ function buildMiniHistogram(dist, dc = null) {
         ${bars}
       </div>
       <div style="display:flex; justify-content:space-between; font-size:10px; opacity:0.8; margin-top:2px;">
-        <span>Min: ${entries[0][0]}</span>
-        <span>Distribution</span>
-        <span>Max: ${entries[entries.length - 1][0]}</span>
+        <span>${leftLabel}</span>
+        <span>${centerLabel}</span>
+        <span>${rightLabel}</span>
       </div>
     </div>
   `;
@@ -179,7 +281,7 @@ const diceTypes = [4, 6, 8, 10, 12, 20, 100];
 const dualityDieOptions = [6, 8, 10, 12, 20];
 const advDieOptions = [4, 6, 8, 10, 12, 20];
 
-const tabBaseStyle = "flex:1; padding:6px 8px; cursor:pointer; border-radius:4px; border:1px solid #666; font-weight:bold; font-size:12px;";
+const tabBaseStyle = "flex:1; padding:6px 6px; cursor:pointer; border-radius:4px; border:1px solid #666; font-weight:bold; font-size:11.5px; text-align:center;";
 const tabActiveStyle = `${tabBaseStyle} background:#d97706; color:#fff; border-color:#f59e0b;`;
 const tabInactiveStyle = `${tabBaseStyle} background:rgba(0,0,0,0.25); color:inherit;`;
 
@@ -187,15 +289,16 @@ const miniSpinBtn = "width:18px; height:20px; padding:0; line-height:1; cursor:p
 const rowSpinBtn = "width:24px; height:24px; padding:0; line-height:1; cursor:pointer; display:flex; align-items:center; justify-content:center; font-weight:bold;";
 
 const content = `
-<div style="display:flex; flex-direction:column; gap:10px; font-size:13px;">
-  <!-- Mode Tabs -->
-  <div style="display:flex; gap:6px; border-bottom:1px solid rgba(255,255,255,0.15); padding-bottom:8px;">
-    <button type="button" class="prob-tab-btn" data-mode="standard" style="${tabActiveStyle}">🎲 Standard Hand</button>
-    <button type="button" class="prob-tab-btn" data-mode="daggerheart" style="${tabInactiveStyle}">⚔️ Daggerheart Duality</button>
+<div style="display:flex; flex-direction:column; gap:9px; font-size:13px;">
+  <!-- 3 Mode Tabs -->
+  <div style="display:flex; gap:5px; border-bottom:1px solid rgba(255,255,255,0.15); padding-bottom:8px;">
+    <button type="button" class="prob-tab-btn" data-mode="dh-test" style="${tabActiveStyle}">⚔️ Daggerheart Test</button>
+    <button type="button" class="prob-tab-btn" data-mode="dh-countdown" style="${tabInactiveStyle}">⏳ Countdown</button>
+    <button type="button" class="prob-tab-btn" data-mode="standard" style="${tabInactiveStyle}">🎲 Standard Hand</button>
   </div>
 
   <!-- Standard Hand Controls -->
-  <div id="standard-controls">
+  <div id="standard-controls" style="display:none;">
     <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:6px;">
       ${diceTypes.map(d => `
         <div style="display:flex; flex-direction:column; align-items:center; background:rgba(0,0,0,0.2); border:1px solid rgba(255,255,255,0.15); border-radius:6px; padding:6px 4px;">
@@ -213,8 +316,8 @@ const content = `
     </div>
   </div>
 
-  <!-- Daggerheart Controls -->
-  <div id="daggerheart-controls" style="display:none; flex-direction:column; gap:8px;">
+  <!-- Shared Daggerheart Controls (shown for both dh-test and dh-countdown) -->
+  <div id="daggerheart-controls" style="display:flex; flex-direction:column; gap:8px;">
     <!-- Hope & Fear Die Sizes -->
     <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
       <div style="display:flex; align-items:center; justify-content:space-between; background:rgba(245, 158, 11, 0.12); border:1px solid rgba(245, 158, 11, 0.35); padding:6px 8px; border-radius:6px;">
@@ -275,6 +378,28 @@ const content = `
         <button type="button" id="dc-inc" style="${rowSpinBtn}">+</button>
       </div>
     </div>
+
+    <!-- Countdown-Only Controls (shown only on dh-countdown tab) -->
+    <div id="countdown-only-controls" style="display:none; flex-direction:column; gap:6px; background:rgba(59, 130, 246, 0.12); border:1px solid rgba(59, 130, 246, 0.35); padding:7px 10px; border-radius:6px;">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+        <label for="dh-countdown"><strong>⏳ Starting Countdown:</strong></label>
+        <div style="display:flex; align-items:center; gap:4px;">
+          <button type="button" id="cd-dec" style="${rowSpinBtn}">-</button>
+          <input type="number" id="dh-countdown" value="6" min="1" max="50" step="1" style="width:52px; height:24px; text-align:center; font-weight:bold; padding:0;" />
+          <button type="button" id="cd-inc" style="${rowSpinBtn}">+</button>
+        </div>
+      </div>
+      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; font-size:11.5px;">
+        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+          <input type="checkbox" id="dh-cd-fear-up" style="margin:0;" />
+          <span>Failure w/ Fear increases by 1 (+1)</span>
+        </label>
+        <label id="dh-cd-cap-wrap" style="display:none; align-items:center; gap:5px; cursor:pointer; opacity:0.9;">
+          <input type="checkbox" id="dh-cd-cap" checked style="margin:0;" />
+          <span>Cap at starting value</span>
+        </label>
+      </div>
+    </div>
   </div>
 
   <!-- Shared Modifier with Spinner -->
@@ -293,14 +418,17 @@ const content = `
 `;
 
 const state = {
-    mode: "standard",
+    mode: "dh-test", // "dh-test" | "dh-countdown" | "standard"
     dice: { 4: 0, 6: 2, 8: 0, 10: 0, 12: 0, 20: 0, 100: 0 },
     modifier: 0,
     dc: 14,
     hopeSides: 12,
     fearSides: 12,
     advDice: { 4: 0, 6: 0, 8: 0, 10: 0, 12: 0, 20: 0 },
-    disDice: { 4: 0, 6: 0, 8: 0, 10: 0, 12: 0, 20: 0 }
+    disDice: { 4: 0, 6: 0, 8: 0, 10: 0, 12: 0, 20: 0 },
+    countdown: 6,
+    failFearIncreases: false,
+    capAtStart: true
 };
 
 function getDaggerheartFormulaLabel() {
@@ -371,7 +499,7 @@ function updatePreview(html) {
       </div>
       ${buildMiniHistogram(stats.dist)}
     `;
-    } else {
+    } else if (state.mode === "dh-test") {
         const dh = calculateDaggerheartStats(state);
         const shortFormula = getDaggerheartShortFormula();
         preview.innerHTML = `
@@ -399,12 +527,61 @@ function updatePreview(html) {
       </div>
       ${buildMiniHistogram(dh.dist, state.dc)}
     `;
+    } else {
+        // dh-countdown
+        const dh = calculateDaggerheartStats(state);
+        const cd = calculateCountdownStats(dh, state.countdown, state.failFearIncreases, state.capAtStart);
+        const shortFormula = getDaggerheartShortFormula();
+
+        const cdEntries = Array.from(cd.rollDist.entries()).sort((a, b) => a[0] - b[0]);
+        const minRolls = cdEntries.length ? cdEntries[0][0] : "-";
+        const maxRolls = cdEntries.length ? cdEntries[cdEntries.length - 1][0] : "-";
+
+        const meanDisplay = cd.impossible ? "∞" : `${cd.meanRolls.toFixed(2)} tests`;
+        const stdDevDisplay = cd.impossible ? "∞" : `±${cd.stdDevRolls.toFixed(2)}`;
+        const medianDisplay = cd.impossible ? "∞" : `${cd.medianRoll} tests`;
+        const p90Display = cd.impossible ? "∞" : `${cd.p90Roll} tests`;
+
+        preview.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+        <strong>⏳ Countdown (${state.countdown}) · <code>${shortFormula}</code> vs DC ${state.dc}</strong>
+        <span style="font-size:11px; opacity:0.8;">Success: ${(dh.totalSuccess * 100).toFixed(1)}% | Crit: ${(dh.crit * 100).toFixed(1)}%</span>
+      </div>
+      <div style="${statGridStyle}">
+        <div style="${statBoxStyle} border-left:3px solid #3b82f6;">
+          <span style="${statLabelStyle}">Average Tests (μ)</span>
+          <span style="${statValStyle}">${meanDisplay}</span>
+        </div>
+        <div style="${statBoxStyle} border-left:3px solid #60a5fa;">
+          <span style="${statLabelStyle}">Std. Deviation (σ)</span>
+          <span style="${statValStyle}">${stdDevDisplay}</span>
+        </div>
+        <div style="${statBoxStyle}">
+          <span style="${statLabelStyle}">50% Completed By</span>
+          <span style="${statValStyle}">${medianDisplay}</span>
+        </div>
+        <div style="${statBoxStyle}">
+          <span style="${statLabelStyle}">90% Completed By</span>
+          <span style="${statValStyle}">${p90Display}</span>
+        </div>
+      </div>
+      ${cd.impossible
+                ? `<div style="margin-top:8px; font-size:11px; color:#f87171; text-align:center;">0% chance to advance countdown at this DC.</div>`
+                : buildMiniHistogram(cd.rollDist, null, {
+                    barColor: "#3b82f6",
+                    unit: "tests",
+                    left: `Min: ${minRolls}t`,
+                    center: "Tests to Complete Countdown",
+                    right: `Tail: ${maxRolls}t`
+                })
+            }
+    `;
     }
 }
 
 await DialogV2.wait({
     window: {
-        title: "Probability & Daggerheart Duality Calculator",
+        title: "Daggerheart & Probability Calculator",
         icon: "fa-solid fa-dice-d20"
     },
     position: { width: 520 },
@@ -424,8 +601,13 @@ await DialogV2.wait({
                     b.style.cssText = b.dataset.mode === state.mode ? tabActiveStyle : tabInactiveStyle;
                 });
 
-                html.querySelector("#standard-controls").style.display = state.mode === "standard" ? "block" : "none";
-                html.querySelector("#daggerheart-controls").style.display = state.mode === "daggerheart" ? "flex" : "none";
+                const isStandard = state.mode === "standard";
+                const isCountdown = state.mode === "dh-countdown";
+
+                html.querySelector("#standard-controls").style.display = isStandard ? "block" : "none";
+                html.querySelector("#daggerheart-controls").style.display = isStandard ? "none" : "flex";
+                html.querySelector("#countdown-only-controls").style.display = isCountdown ? "flex" : "none";
+
                 updatePreview(html);
             });
         });
@@ -471,7 +653,7 @@ await DialogV2.wait({
         // Per-die Advantage / Disadvantage Spinners
         html.querySelectorAll(".dh-pool-spin").forEach(btn => {
             btn.addEventListener("click", () => {
-                const type = btn.dataset.type; // "adv" or "dis"
+                const type = btn.dataset.type;
                 const sides = btn.dataset.sides;
                 const delta = parseInt(btn.dataset.delta, 10);
                 const targetMap = type === "adv" ? state.advDice : state.disDice;
@@ -484,12 +666,10 @@ await DialogV2.wait({
             });
         });
 
-        // Direct input for Advantage / Disadvantage counts
         html.querySelectorAll(".dh-adv-count").forEach(input => {
             input.addEventListener("input", (e) => {
                 const s = e.target.dataset.sides;
-                const val = Math.max(0, Math.min(20, parseInt(e.target.value, 10) || 0));
-                state.advDice[s] = val;
+                state.advDice[s] = Math.max(0, Math.min(20, parseInt(e.target.value, 10) || 0));
                 updatePreview(html);
             });
         });
@@ -497,13 +677,11 @@ await DialogV2.wait({
         html.querySelectorAll(".dh-dis-count").forEach(input => {
             input.addEventListener("input", (e) => {
                 const s = e.target.dataset.sides;
-                const val = Math.max(0, Math.min(20, parseInt(e.target.value, 10) || 0));
-                state.disDice[s] = val;
+                state.disDice[s] = Math.max(0, Math.min(20, parseInt(e.target.value, 10) || 0));
                 updatePreview(html);
             });
         });
 
-        // Reset Advantage / Disadvantage pool
         html.querySelector("#dh-clear-adv").addEventListener("click", () => {
             for (const d of advDieOptions) {
                 state.advDice[d] = 0;
@@ -529,6 +707,30 @@ await DialogV2.wait({
         html.querySelector("#dc-inc").addEventListener("click", () => {
             state.dc += 1;
             dcInput.value = state.dc;
+            updatePreview(html);
+        });
+
+        // Countdown Input, Spinners & Checkboxes
+        const cdInput = html.querySelector("#dh-countdown");
+        const setCountdown = (val) => {
+            state.countdown = Math.max(1, Math.min(50, val));
+            cdInput.value = state.countdown;
+            updatePreview(html);
+        };
+        cdInput.addEventListener("input", (e) => setCountdown(parseInt(e.target.value, 10) || 1));
+        html.querySelector("#cd-dec").addEventListener("click", () => setCountdown(state.countdown - 1));
+        html.querySelector("#cd-inc").addEventListener("click", () => setCountdown(state.countdown + 1));
+
+        const fearUpCheckbox = html.querySelector("#dh-cd-fear-up");
+        const capWrap = html.querySelector("#dh-cd-cap-wrap");
+        fearUpCheckbox.addEventListener("change", (e) => {
+            state.failFearIncreases = e.target.checked;
+            capWrap.style.display = state.failFearIncreases ? "flex" : "none";
+            updatePreview(html);
+        });
+
+        html.querySelector("#dh-cd-cap").addEventListener("change", (e) => {
+            state.capAtStart = e.target.checked;
             updatePreview(html);
         });
 
@@ -576,7 +778,7 @@ await DialogV2.wait({
               </div>
             `
                     });
-                } else {
+                } else if (state.mode === "dh-test") {
                     const dh = calculateDaggerheartStats(state);
                     const shortFormula = getDaggerheartShortFormula();
                     await ChatMessage.create({
@@ -591,6 +793,35 @@ await DialogV2.wait({
                   <li><strong>Mean (μ) / Std. Dev (σ):</strong> ${dh.mean.toFixed(2)} / ${dh.stdDev.toFixed(2)}</li>
                 </ul>
                 ${buildMiniHistogram(dh.dist, state.dc)}
+              </div>
+            `
+                    });
+                } else {
+                    // dh-countdown
+                    const dh = calculateDaggerheartStats(state);
+                    const cd = calculateCountdownStats(dh, state.countdown, state.failFearIncreases, state.capAtStart);
+                    const shortFormula = getDaggerheartShortFormula();
+                    const fearRuleText = state.failFearIncreases
+                        ? `Yes (+1 on Fail w/ Fear${state.capAtStart ? ", capped at start" : ""})`
+                        : "No";
+
+                    await ChatMessage.create({
+                        content: `
+              <div>
+                <h3>⏳ Daggerheart Countdown Odds: ${state.countdown} (<code>${shortFormula}</code> vs DC ${state.dc})</h3>
+                <ul>
+                  <li><strong>Average Tests (μ):</strong> ${cd.impossible ? "∞ (Impossible)" : `${cd.meanRolls.toFixed(2)} tests (σ: ${cd.stdDevRolls.toFixed(2)})`}</li>
+                  <li><strong>50% / 90% Completed By:</strong> ${cd.impossible ? "∞" : `${cd.medianRoll} / ${cd.p90Roll} tests`}</li>
+                  <li><strong>Fail w/ Fear Increases (+1):</strong> ${fearRuleText}</li>
+                  <li><strong>Single Roll Breakdown:</strong> Crit ${(dh.crit * 100).toFixed(1)}% (-3) | Hope ${(dh.successHope * 100).toFixed(1)}% (-2) | Fear ${(dh.successFear * 100).toFixed(1)}% (-1)</li>
+                </ul>
+                ${cd.impossible ? "" : buildMiniHistogram(cd.rollDist, null, {
+                            barColor: "#3b82f6",
+                            unit: "tests",
+                            left: "Min Tests",
+                            center: `Tests to Complete Countdown (${state.countdown})`,
+                            right: "Max Tests"
+                        })}
               </div>
             `
                     });
@@ -625,15 +856,18 @@ await DialogV2.wait({
 
                     let outcome = "";
                     if (hope === fear) {
-                        outcome = `<strong style="color:#d97706;">CRITICAL SUCCESS!</strong> (Gain 1 Hope, clear 1 Stress)`;
+                        outcome = `<strong style="color:#d97706;">CRITICAL SUCCESS!</strong> (Gain 1 Hope, clear 1 Stress${state.mode === "dh-countdown" ? " · Countdown <b>-3</b>" : ""})`;
                     } else if (roll.total >= state.dc) {
                         outcome = hope > fear
-                            ? `<strong style="color:#2e8b57;">Success with Hope!</strong> (Gain 1 Hope)`
-                            : `<strong style="color:#b45309;">Success with Fear!</strong> (GM gains 1 Fear)`;
+                            ? `<strong style="color:#2e8b57;">Success with Hope!</strong> (Gain 1 Hope${state.mode === "dh-countdown" ? " · Countdown <b>-2</b>" : ""})`
+                            : `<strong style="color:#b45309;">Success with Fear!</strong> (GM gains 1 Fear${state.mode === "dh-countdown" ? " · Countdown <b>-1</b>" : ""})`;
                     } else {
+                        const ffNote = state.mode === "dh-countdown"
+                            ? (state.failFearIncreases ? " · Countdown <b>+1</b>" : " · Countdown <b>0</b>")
+                            : "";
                         outcome = hope > fear
-                            ? `<strong style="color:#b24c4c;">Failure with Hope</strong> (Gain 1 Hope)`
-                            : `<strong style="color:#7f1d1d;">Failure with Fear</strong> (GM gains 1 Fear)`;
+                            ? `<strong style="color:#b24c4c;">Failure with Hope</strong> (Gain 1 Hope${state.mode === "dh-countdown" ? " · Countdown <b>0</b>" : ""})`
+                            : `<strong style="color:#7f1d1d;">Failure with Fear</strong> (GM gains 1 Fear${ffNote})`;
                     }
 
                     await roll.toMessage({
