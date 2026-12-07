@@ -375,7 +375,7 @@ function buildChatCardHTML(entries) {
         </tr>
       `;
 
-            const rows = buckets[sec.key].map(({ entry, tokenDoc, actor, activeToken }) => {
+            const rows = buckets[sec.key].sort((a, b) => a.actor.name.toLowerCase().localeCompare(b.actor.name.toLowerCase())).map(({ entry, tokenDoc, actor, activeToken }) => {
                 const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
                 const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
                 const { value } = getActorStress(activeToken?.actor ?? actor);
