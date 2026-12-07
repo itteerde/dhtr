@@ -327,46 +327,118 @@ function buildRowsHTML(entries) {
     }).join("");
 }
 
+function getEntryDisposition(entry, activeToken, tokenDoc, actor) {
+    const raw =
+        activeToken?.document?.disposition ??
+        tokenDoc?.disposition ??
+        actor?.prototypeToken?.disposition ??
+        entry.disposition ??
+        CONST.TOKEN_DISPOSITIONS.NEUTRAL;
+    return Number(raw);
+}
+
 function buildChatCardHTML(entries) {
-    const rows = entries.map(entry => {
+    const D = CONST.TOKEN_DISPOSITIONS;
+
+    const buckets = {
+        [D.HOSTILE]: [],
+        [D.FRIENDLY]: [],
+        [D.NEUTRAL]: []
+    };
+
+    for (const entry of entries) {
         const { tokenDoc, actor } = resolveEntryDocuments(entry);
         const activeToken = findActiveSceneToken(entry);
-        const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
-        const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
-        const { value } = getActorStress(activeToken?.actor ?? actor);
+        const disp = getEntryDisposition(entry, activeToken, tokenDoc, actor);
 
-        const markVal = typeof entry.stressMark === "number" ? entry.stressMark : value;
-        const casualties = value - markVal;
-        const casualtiesText = casualties > 0 ? `+${casualties}` : `${casualties}`;
-        const casualtiesColor = casualties > 0 ? "#c0392b" : casualties < 0 ? "#27ae60" : "inherit";
+        // Exclude Secret disposition
+        if (disp === D.SECRET) continue;
 
-        const fire = Number(entry.fire) || 0;
+        const targetBucket = buckets[disp] ? disp : D.NEUTRAL;
+        buckets[targetBucket].push({ entry, tokenDoc, actor, activeToken });
+    }
 
+    const sections = [
+        { key: D.HOSTILE, label: "Hostile", color: "#e74c3c" },
+        { key: D.FRIENDLY, label: "Friendly", color: "#2ecc71" },
+        { key: D.NEUTRAL, label: "Neutral", color: "#f1c40f" }
+    ];
+
+    const bodyHTML = sections
+        .filter(sec => buckets[sec.key].length > 0)
+        .map(sec => {
+            const sectionHeader = `
+        <tr>
+          <th colspan="3" style="padding:4px 6px; text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:0.5px; color:${sec.color}; background:rgba(0,0,0,0.22); border-top:1px solid rgba(128,128,128,0.35); border-bottom:1px solid rgba(128,128,128,0.25);">
+            ${sec.label}
+          </th>
+        </tr>
+      `;
+
+            const rows = buckets[sec.key].map(({ entry, tokenDoc, actor, activeToken }) => {
+                const name = activeToken?.name ?? tokenDoc?.name ?? actor?.name ?? entry.name ?? "Unknown";
+                const img = activeToken?.document?.texture?.src ?? tokenDoc?.texture?.src ?? actor?.img ?? "icons/svg/mystery-man.svg";
+                const { value } = getActorStress(activeToken?.actor ?? actor);
+
+                const markVal = typeof entry.stressMark === "number" ? entry.stressMark : value;
+                const casualties = value - markVal;
+                const casualtiesText = casualties > 0 ? `+${casualties}` : `${casualties}`;
+                const casualtiesColor = casualties > 0 ? "#e74c3c" : casualties < 0 ? "#27ae60" : "inherit";
+
+                const fire = Number(entry.fire) || 0;
+                const fireColor = fire > 0 ? "#e74c3c" : "inherit";
+
+                return `
+          <tr style="border-bottom:1px solid rgba(128,128,128,0.2);">
+            <td style="padding:4px 6px;">
+              <div style="display:flex; align-items:center; gap:6px; font-weight:bold; font-size:12px;">
+                <img src="${img}" style="width:22px; height:22px; object-fit:cover; border-radius:3px; flex:0 0 22px; border:none;" />
+                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">${name}</span>
+              </div>
+            </td>
+            <td style="padding:4px 6px; text-align:center; font-weight:bold; font-variant-numeric:tabular-nums; color:${casualtiesColor};" title="Casualties (Stress delta since last mark)">
+              ${casualtiesText}
+            </td>
+            <td style="padding:4px 6px; text-align:center; font-weight:bold; font-variant-numeric:tabular-nums; color:${fireColor};" title="Fire">
+              ${fire}
+            </td>
+          </tr>
+        `;
+            }).join("");
+
+
+            return sectionHeader + rows;
+        })
+        .join("");
+
+    if (!bodyHTML) {
         return `
-      <div style="display:flex; align-items:center; gap:6px; padding:3px 0; border-bottom:1px solid rgba(128,128,128,0.25);">
-        <img src="${img}" style="width:24px; height:24px; object-fit:cover; border-radius:3px; flex:0 0 24px; border:none;" />
-        <div style="flex:1; min-width:60px; font-weight:bold; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${name}">
-          ${name}
+      <div class="daggerheart-ship-combat-card" style="font-size:12px;">
+        <div style="font-weight:bold; padding-bottom:4px; border-bottom:1px solid rgba(128,128,128,0.4);">
+          <i class="fa-solid fa-anchor"></i> Ship Combat Status
         </div>
-        <div style="display:flex; align-items:center; gap:4px; flex:0 0 56px; justify-content:flex-end; font-size:12px; font-weight:bold;" title="Casualties (Stress delta since last mark)">
-          <i class="fa-solid fa-skull" style="opacity:0.75;"></i>
-          <span style="font-variant-numeric:tabular-nums; color:${casualtiesColor};">${casualtiesText}</span>
-        </div>
-        <div style="display:flex; align-items:center; gap:3px; flex:0 0 42px; justify-content:flex-end; font-size:12px; font-weight:bold;" title="Fire">
-          <i class="fa-solid fa-fire" style="color:#e67e22;"></i>
-          <span style="font-variant-numeric:tabular-nums;">${fire}</span>
-        </div>
+        <div style="padding:6px 0; opacity:0.75;">No visible vessels to report.</div>
       </div>
     `;
-    }).join("");
+    }
 
     return `
     <div class="daggerheart-ship-combat-card" style="font-size:12px;">
-      <div style="display:flex; align-items:center; justify-content:space-between; font-weight:bold; padding-bottom:4px; margin-bottom:2px; border-bottom:1px solid rgba(128,128,128,0.4);">
-        <span><i class="fa-solid fa-anchor"></i> Ship Combat Status</span>
-        <span style="font-size:10px; opacity:0.75;">Casualties / Fire</span>
+      <div style="font-weight:bold; padding-bottom:4px; margin-bottom:2px;">
+        <i class="fa-solid fa-anchor"></i> Ship Combat Status
       </div>
-      ${rows}
+      <table style="width:100%; border-collapse:collapse; margin:0; background:transparent;">
+        <thead>
+          <tr style="border-bottom:1px solid rgba(128,128,128,0.45); font-size:12px;">
+            <th style="padding:4px 6px; text-align:left;">Vessel</th>
+            <th style="padding:4px 6px; text-align:center; width:48px;" title="Casualties"><i class="fa-solid fa-skull"></i></th>
+            <th style="padding:4px 6px; text-align:center; width:48px;" title="Fire"><i class="fa-solid fa-fire" style="color:#e67e22;"></i></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${bodyHTML}
+        </tbody>
+      </table>
     </div>
   `;
 }
