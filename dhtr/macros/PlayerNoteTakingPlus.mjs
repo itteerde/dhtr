@@ -1,7 +1,8 @@
 /**
  * Character Voice, Notes & Snippets (Foundry VTT v14)
  * Configurable per-user macro for character dialogue, quests, tasks, and session notes.
- * Supports hidden IDs, created/modified timestamps, sorting, confirmation dialogs, and smart JSON import/export.
+ * Supports hidden IDs, parent/child dependencies (1 level up/down via drag & drop),
+ * created/modified timestamps, sorting, confirmation dialogs, and smart JSON import/export.
  */
 
 const CONFIG = {
@@ -14,8 +15,8 @@ const CONFIG = {
     window: {
         title: "Character Voice, Notes & Snippets",
         icon: "fa-solid fa-book-open-reader",
-        width: 980,
-        height: 760
+        width: 1000,
+        height: 780
     },
     labels: {
         speakingAs: "Speaking as:",
@@ -32,13 +33,19 @@ const CONFIG = {
             createdDesc: "Created (Newest)",
             createdAsc: "Created (Oldest)"
         },
-        dragDisabledHint: "Switch Sort to 'Manual Order' to drag & reorder",
+        dragLinkOnlyHint: "Drag onto Predecessors/Dependents to link (switch Sort to 'Manual Order' to reorder)",
         categoryLabel: "Category:",
         titleLabel: "Title:",
         titlePlaceholder: "Short label shown in the list...",
         createdLabel: "Created:",
         modifiedLabel: "Modified:",
         noTimestamp: "—",
+        parentsLabel: "Predecessors / Parents:",
+        parentsDropHint: "Drag entry here to set as parent / prerequisite...",
+        childrenLabel: "Dependents / Sub-entries:",
+        childrenDropHint: "Drag entry here to add as sub-task / dependent...",
+        unlinkTooltip: "Remove link",
+        jumpTooltip: "Open linked entry",
         defaultCategory: "General",
         untitledFallback: "Untitled Entry",
         deleteConfirmTitle: "Delete Entry?",
@@ -65,10 +72,12 @@ const CONFIG = {
     icons: {
         dragGrip: "fa-solid fa-grip-vertical",
         miniDelete: "fa-solid fa-xmark",
-        clock: "fa-regular fa-clock"
+        clock: "fa-regular fa-clock",
+        parentLink: "fa-solid fa-arrow-turn-up",
+        childLink: "fa-solid fa-diagram-project"
     },
     tooltips: {
-        dragGrip: "Drag to reorder or move category",
+        dragGrip: "Drag to reorder, move category, or drop into Predecessors/Dependents",
         miniDelete: "Delete entry (Shift+Click to skip confirmation)"
     },
     notifications: {
@@ -76,6 +85,11 @@ const CONFIG = {
         emptyContent: "Content cannot be empty.",
         missingCategory: "Enter a category name.",
         noSelection: "No entry selected.",
+        selectFirstToLink: "Select or save an entry first before linking dependencies.",
+        cannotLinkSelf: "An entry cannot be linked to itself.",
+        cycleBlocked: "Cannot link: that would create a circular dependency loop.",
+        alreadyLinked: "Those entries are already linked.",
+        linkedUpdated: "Dependency link updated.",
         updated: "Entry updated.",
         added: "Added \"{title}\" to \"{category}\".",
         deleted: "Deleted \"{title}\".",
@@ -89,44 +103,62 @@ const CONFIG = {
     defaults: {
         "Quests": [
             {
+                id: "default_quest_sunken_bell",
                 title: "Active — The Sunken Bell of Oakhaven",
-                content: `<p><strong>Patron:</strong> Archivist Mirella <em>(Old Quarter Library)</em><br><strong>Reward:</strong> 250 gp + safe-conduct writ</p><ul><li>☐ Question the harbor master about the missing survey barge</li><li>☐ Recover the bronze sounding-bell before the spring tide</li><li>☑ Translate the rubbing from the sea-wall inscription</li></ul>`
+                content: `<p><strong>Patron:</strong> Archivist Mirella <em>(Old Quarter Library)</em><br><strong>Reward:</strong> 250 gp + safe-conduct writ</p><ul><li>☐ Question the harbor master about the missing survey barge</li><li>☐ Recover the bronze sounding-bell before the spring tide</li><li>☑ Translate the rubbing from the sea-wall inscription</li></ul>`,
+                parents: []
             },
             {
-                title: "Lead — Whispers at the Red Lantern",
-                content: `<blockquote style="border-left: 3px solid #c99a2e; padding-left: 8px; margin: 4px 0;"><p style="margin: 0 0 4px 0;"><strong>Rumor / Hook</strong></p><p style="margin: 0;">Smugglers moving crates marked with a <em>crescent key</em> are paying double for discrete escorts out of the east gate after midnight.</p></blockquote>`
+                id: "default_quest_red_lantern",
+                title: "Sub-Quest — Whispers at the Red Lantern",
+                content: `<blockquote style="border-left: 3px solid #c99a2e; padding-left: 8px; margin: 4px 0;"><p style="margin: 0 0 4px 0;"><strong>Rumor / Hook</strong></p><p style="margin: 0;">Smugglers moving crates marked with a <em>crescent key</em> know where the survey barge went down.</p></blockquote>`,
+                parents: ["default_quest_sunken_bell"]
             },
             {
+                id: "default_quest_highwatch",
                 title: "Completed — Escort to Highwatch",
-                content: `<p><strong>Status:</strong> <span style="color: #4caf50;"><strong>✔ Resolved</strong></span></p><p>Delivered the sealed diplomatic satchel intact despite the ridge ambush. Captain Vane owes the party a favor.</p>`
+                content: `<p><strong>Status:</strong> <span style="color: #4caf50;"><strong>✔ Resolved</strong></span></p><p>Delivered the sealed diplomatic satchel intact despite the ridge ambush. Captain Vane owes the party a favor.</p>`,
+                parents: []
             }
         ],
         "Tasks": [
             {
+                id: "default_task_downtime",
                 title: "Session Prep & Downtime Checklist",
-                content: `<p><strong>Before Next Rest / Departure:</strong></p><ul><li>☐ Restock rations, torches, and healing supplies</li><li>☐ Identify the etched silver ring found in the vault</li><li>☐ Pay stable fees and collect repaired armor</li><li>☑ Split coin from the last contract</li></ul>`
+                content: `<p><strong>Before Next Rest / Departure:</strong></p><ul><li>☐ Restock rations, torches, and healing supplies</li><li>☐ Identify the etched silver ring found in the vault</li><li>☐ Pay stable fees and collect repaired armor</li><li>☑ Split coin from the last contract</li></ul>`,
+                parents: []
             },
             {
-                title: "Party Treasury & Loot Ledger",
-                content: `<table style="width: 100%; border-collapse: collapse; font-size: 12px;"><thead><tr><th style="text-align: left; border-bottom: 1px solid currentColor; padding: 2px 4px;">Item / Fund</th><th style="text-align: left; border-bottom: 1px solid currentColor; padding: 2px 4px;">Holder / Notes</th></tr></thead><tbody><tr><td style="padding: 2px 4px;"><strong>420 gp</strong></td><td style="padding: 2px 4px;">Common party pouch</td></tr><tr><td style="padding: 2px 4px;"><strong>Scroll of Dispel</strong></td><td style="padding: 2px 4px;">Carried by party caster</td></tr><tr><td style="padding: 2px 4px;"><strong>Signet Ring</strong></td><td style="padding: 2px 4px;">Evidence — do not sell</td></tr></tbody></table>`
+                id: "default_task_treasury",
+                title: "Sub-Task — Party Treasury & Loot Ledger",
+                content: `<table style="width: 100%; border-collapse: collapse; font-size: 12px;"><thead><tr><th style="text-align: left; border-bottom: 1px solid currentColor; padding: 2px 4px;">Item / Fund</th><th style="text-align: left; border-bottom: 1px solid currentColor; padding: 2px 4px;">Holder / Notes</th></tr></thead><tbody><tr><td style="padding: 2px 4px;"><strong>420 gp</strong></td><td style="padding: 2px 4px;">Common party pouch</td></tr><tr><td style="padding: 2px 4px;"><strong>Scroll of Dispel</strong></td><td style="padding: 2px 4px;">Carried by party caster</td></tr><tr><td style="padding: 2px 4px;"><strong>Signet Ring</strong></td><td style="padding: 2px 4px;">Evidence — do not sell</td></tr></tbody></table>`,
+                parents: ["default_task_downtime"]
             },
             {
-                title: "Crafting & Shopping Wishlist",
-                content: `<p><strong>Target Gear & Components:</strong></p><ul><li><strong>Silvered Weapon Coating</strong> — check local alchemist</li><li><strong>Fine Spyglass</strong> — ~100 gp at the docks</li><li><strong>300 gp Diamond</strong> — spell component reserve</li></ul>`
+                id: "default_task_shopping",
+                title: "Sub-Task — Crafting & Shopping Wishlist",
+                content: `<p><strong>Target Gear & Components:</strong></p><ul><li><strong>Silvered Weapon Coating</strong> — check local alchemist</li><li><strong>Fine Spyglass</strong> — ~100 gp at the docks</li><li><strong>300 gp Diamond</strong> — spell component reserve</li></ul>`,
+                parents: ["default_task_downtime"]
             }
         ],
         "Notes": [
             {
+                id: "default_note_corvus",
                 title: "NPC Dossier — Lord Corvus Vance",
-                content: `<div style="border: 1px solid rgba(140,140,160,0.45); background: rgba(140,140,160,0.08); padding: 8px; border-radius: 4px;"><p style="margin: 0 0 4px 0;"><strong>Corvus Vance</strong> — <em>Harbor Magistrate (Neutral / Cautious)</em></p><p style="margin: 0;"><strong>Notes:</strong> Speaks softly, always accompanied by two silent clerks. Secretly funding the dockworkers' guild against the merchant syndicate.</p></div>`
+                content: `<div style="border: 1px solid rgba(140,140,160,0.45); background: rgba(140,140,160,0.08); padding: 8px; border-radius: 4px;"><p style="margin: 0 0 4px 0;"><strong>Corvus Vance</strong> — <em>Harbor Magistrate (Neutral / Cautious)</em></p><p style="margin: 0;"><strong>Notes:</strong> Speaks softly, always accompanied by two silent clerks. Secretly funding the dockworkers' guild against the merchant syndicate.</p></div>`,
+                parents: []
             },
             {
+                id: "default_note_glassworks",
                 title: "Location & Clues — The Glassworks",
-                content: `<p><strong>District:</strong> Lower Foundry • <strong>Watch Presence:</strong> Light after sundown</p><blockquote style="border-left: 3px solid #6b8cae; padding-left: 8px; margin: 4px 0;"><em>“The side cellar door unlocks only when the furnace damper is closed.”</em></blockquote>`
+                content: `<p><strong>District:</strong> Lower Foundry • <strong>Watch Presence:</strong> Light after sundown</p><blockquote style="border-left: 3px solid #6b8cae; padding-left: 8px; margin: 4px 0;"><em>“The side cellar door unlocks only when the furnace damper is closed.”</em></blockquote>`,
+                parents: ["default_note_corvus"]
             },
             {
+                id: "default_note_recap",
                 title: "Session Recap Scratchpad",
-                content: `<p><strong>Key Events:</strong></p><ul><li>Arrived at the border checkpoint under heavy rain; bluffed past the inspection.</li><li>Met contact at the apothecary and learned the courier was intercepted.</li><li><strong>Next Session:</strong> Track the courier's wagon north toward the old quarry.</li></ul>`
+                content: `<p><strong>Key Events:</strong></p><ul><li>Arrived at the border checkpoint under heavy rain; bluffed past the inspection.</li><li>Met contact at the apothecary and learned the courier was intercepted.</li><li><strong>Next Session:</strong> Track the courier's wagon north toward the old quarry.</li></ul>`,
+                parents: []
             }
         ],
         "Combat & Dramatic Callouts": [
@@ -243,8 +275,7 @@ const toHtml = val => {
 };
 
 /**
- * Normalizes entries into { id, title, content, created, modified }.
- * Marks `migrated = true` if any legacy string or missing id/timestamps were backfilled.
+ * Normalizes entries into { id, title, content, created, modified, parents }.
  */
 const normalizeData = raw => {
     const source = raw?.snippets && typeof raw.snippets === "object" && !Array.isArray(raw.snippets)
@@ -274,7 +305,8 @@ const normalizeData = raw => {
                         title: deriveTitle(entry),
                         content: entry,
                         created: nowIso,
-                        modified: nowIso
+                        modified: nowIso,
+                        parents: []
                     };
                 }
                 if (!entry || typeof entry !== "object") return null;
@@ -290,11 +322,14 @@ const normalizeData = raw => {
                 }
                 seenIds.add(id);
 
-                if (!entry.created || !entry.modified) migrated = true;
+                if (!entry.created || !entry.modified || !Array.isArray(entry.parents)) migrated = true;
                 const created = normalizeIsoDate(entry.created, nowIso);
                 const modified = normalizeIsoDate(entry.modified, created);
+                const parents = Array.isArray(entry.parents)
+                    ? Array.from(new Set(entry.parents.map(p => String(p ?? "").trim()).filter(p => p && p !== id)))
+                    : [];
 
-                return { id, title, content, created, modified };
+                return { id, title, content, created, modified, parents };
             })
             .filter(Boolean);
 
@@ -322,6 +357,50 @@ if (!rawSaved) {
 }
 let snippets = rawSaved;
 
+/**
+ * Graph helper utilities for 1-level-up / 1-level-down dependency inspection & cycle prevention.
+ */
+const buildIndex = () => {
+    const byId = new Map();       // id -> { cat, idx, entry }
+    const childrenById = new Map(); // parentId -> Array<{ cat, idx, entry }>
+
+    for (const [cat, items] of Object.entries(snippets)) {
+        items.forEach((entry, idx) => {
+            byId.set(entry.id, { cat, idx, entry });
+            if (!childrenById.has(entry.id)) childrenById.set(entry.id, []);
+        });
+    }
+
+    for (const [cat, items] of Object.entries(snippets)) {
+        items.forEach((entry, idx) => {
+            if (!Array.isArray(entry.parents)) entry.parents = [];
+            // Prune dangling parent references automatically
+            entry.parents = entry.parents.filter(pid => pid !== entry.id && byId.has(pid));
+            for (const pid of entry.parents) {
+                childrenById.get(pid)?.push({ cat, idx, entry });
+            }
+        });
+    }
+
+    return { byId, childrenById };
+};
+
+// Returns true if `candidateAncestorId` is already upstream of `nodeId` (prevents A -> ... -> B -> A)
+const isAncestorOf = (candidateAncestorId, nodeId, byId) => {
+    if (candidateAncestorId === nodeId) return true;
+    const visited = new Set();
+    const stack = [...(byId.get(nodeId)?.entry?.parents ?? [])];
+    while (stack.length) {
+        const curr = stack.pop();
+        if (curr === candidateAncestorId) return true;
+        if (visited.has(curr)) continue;
+        visited.add(curr);
+        const parents = byId.get(curr)?.entry?.parents ?? [];
+        for (const p of parents) stack.push(p);
+    }
+    return false;
+};
+
 const getActiveSpeaker = () => {
     const token = canvas.tokens.controlled[0];
     const actor = token?.actor ?? game.user.character;
@@ -342,21 +421,29 @@ let dragState = null;
 
 // Inline styles only — DialogV2 sanitizes out <style> tags
 const S = {
-    wrap: "display:grid;grid-template-columns:335px 1fr;gap:12px;height:640px;overflow:hidden;",
+    wrap: "display:grid;grid-template-columns:345px 1fr;gap:12px;height:660px;overflow:hidden;",
     left: "display:grid;grid-template-rows:auto auto 1fr;gap:6px;border-right:1px solid var(--color-border-light-tertiary);padding-right:10px;height:100%;min-height:0;overflow:hidden;",
     filterRow: "display:flex;gap:4px;",
     sortRow: "display:flex;gap:6px;align-items:center;font-size:11px;",
     list: "overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:4px;min-height:0;",
     group: "border:1px solid var(--color-border-light-tertiary);border-radius:4px;overflow:hidden;flex:0 0 auto;",
     hdr: "background:rgba(0,0,0,0.25);padding:5px 8px;font-weight:bold;font-size:12px;display:flex;justify-content:space-between;align-items:center;",
-    itemBase: "display:flex;align-items:center;gap:6px;padding:5px 8px;font-size:12px;cursor:pointer;border-top:1px solid rgba(255,255,255,0.06);",
+    itemBase: "display:flex;align-items:center;gap:5px;padding:5px 8px;font-size:12px;cursor:pointer;border-top:1px solid rgba(255,255,255,0.06);",
     itemActive: "background:rgba(255,140,0,0.22);box-shadow:inset 3px 0 0 var(--color-border-highlight);",
     grip: "cursor:grab;opacity:0.55;flex:0 0 auto;",
     text: "flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
+    relBadge: "font-size:10px;opacity:0.7;background:rgba(255,255,255,0.08);padding:0 4px;border-radius:3px;flex:0 0 auto;",
     delMini: "opacity:0.5;cursor:pointer;flex:0 0 auto;padding:0 2px;",
-    right: "display:grid;grid-template-rows:auto auto auto auto 1fr auto;gap:7px;min-width:0;height:100%;min-height:0;overflow:hidden;",
+    right: "display:grid;grid-template-rows:auto auto auto auto auto 1fr auto;gap:6px;min-width:0;height:100%;min-height:0;overflow:hidden;",
     controls: "display:flex;gap:6px;align-items:center;",
-    metaBar: "display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;opacity:0.75;padding:2px 4px;background:rgba(0,0,0,0.16);border-radius:3px;",
+    metaBar: "display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;opacity:0.75;padding:2px 6px;background:rgba(0,0,0,0.16);border-radius:3px;",
+    relGrid: "display:grid;grid-template-columns:1fr 1fr;gap:6px;",
+    dropZone: "border:1px dashed var(--color-border-light-tertiary);border-radius:4px;padding:4px 6px;background:rgba(0,0,0,0.12);min-height:46px;max-height:74px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;",
+    dropHeader: "font-size:10px;font-weight:bold;opacity:0.75;display:flex;align-items:center;gap:4px;",
+    chipWrap: "display:flex;flex-wrap:wrap;gap:4px;align-items:center;",
+    chip: "display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:1px 6px;border-radius:3px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.14);max-width:100%;cursor:pointer;",
+    chipText: "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px;",
+    chipUnlink: "opacity:0.65;cursor:pointer;padding-left:2px;",
     topBtn: "flex:0 0 auto;width:auto;font-size:11px;padding:2px 7px;",
     editorBox: "min-height:0;width:100%;border:1px solid var(--color-border-light-tertiary);border-radius:4px;padding:6px;overflow-y:auto;word-break:break-word;display:flex;flex-direction:column;"
 };
@@ -416,6 +503,17 @@ const content = `
       <span><i class="${escapeAttr(CONFIG.icons.clock)}"></i> <strong>${escapeAttr(CONFIG.labels.modifiedLabel)}</strong> <span id="ccs-modified-val">${escapeAttr(CONFIG.labels.noTimestamp)}</span></span>
     </div>
 
+    <div style="${S.relGrid}">
+      <div id="ccs-parents-zone" style="${S.dropZone}">
+        <div style="${S.dropHeader}"><i class="${escapeAttr(CONFIG.icons.parentLink)}"></i> ${escapeAttr(CONFIG.labels.parentsLabel)}</div>
+        <div id="ccs-parents-chips" style="${S.chipWrap}"></div>
+      </div>
+      <div id="ccs-children-zone" style="${S.dropZone}">
+        <div style="${S.dropHeader}"><i class="${escapeAttr(CONFIG.icons.childLink)}"></i> ${escapeAttr(CONFIG.labels.childrenLabel)}</div>
+        <div id="ccs-children-chips" style="${S.chipWrap}"></div>
+      </div>
+    </div>
+
     <div id="ccs-editor-box" style="${S.editorBox}"></div>
 
     <div style="${S.controls}">
@@ -448,7 +546,7 @@ await foundry.applications.api.DialogV2.wait({
             const totalH = el.clientHeight;
             const headerH = headerEl?.offsetHeight ?? 36;
             const footerH = footerEl?.offsetHeight ?? 44;
-            const targetH = Math.max(360, totalH - headerH - footerH - 36);
+            const targetH = Math.max(380, totalH - headerH - footerH - 36);
             wrapEl.style.height = `${targetH}px`;
         };
         syncWrapHeight();
@@ -472,6 +570,10 @@ await foundry.applications.api.DialogV2.wait({
         const titleInp = el.querySelector("#ccs-title-inp");
         const createdValEl = el.querySelector("#ccs-created-val");
         const modifiedValEl = el.querySelector("#ccs-modified-val");
+        const parentsZone = el.querySelector("#ccs-parents-zone");
+        const parentsChips = el.querySelector("#ccs-parents-chips");
+        const childrenZone = el.querySelector("#ccs-children-zone");
+        const childrenChips = el.querySelector("#ccs-children-chips");
         const editorBox = el.querySelector("#ccs-editor-box");
         const talkBtn = el.querySelector("#ccs-talk-btn");
         const updateBtn = el.querySelector("#ccs-update-btn");
@@ -496,7 +598,7 @@ await foundry.applications.api.DialogV2.wait({
             pm.setAttribute("compact", "true");
             pm.setAttribute("value", html);
             pm.value = html;
-            pm.style.cssText = "flex:1;width:100%;min-height:140px;display:flex;flex-direction:column;white-space:pre-wrap;word-break:break-word;";
+            pm.style.cssText = "flex:1;width:100%;min-height:130px;display:flex;flex-direction:column;white-space:pre-wrap;word-break:break-word;";
             editorBox.appendChild(pm);
         };
 
@@ -506,6 +608,7 @@ await foundry.applications.api.DialogV2.wait({
         };
 
         const persist = async (msg, fullReplace = false) => {
+            buildIndex(); // Prunes any dangling parent IDs before saving
             for (const [k, v] of Object.entries(snippets)) {
                 if (!v.length) delete snippets[k];
             }
@@ -531,11 +634,77 @@ await foundry.applications.api.DialogV2.wait({
             }
         };
 
+        const renderRelations = (entry) => {
+            parentsChips.innerHTML = "";
+            childrenChips.innerHTML = "";
+
+            if (!entry) {
+                parentsChips.innerHTML = `<span style="font-size:11px;opacity:0.45;">${escapeAttr(CONFIG.labels.parentsDropHint)}</span>`;
+                childrenChips.innerHTML = `<span style="font-size:11px;opacity:0.45;">${escapeAttr(CONFIG.labels.childrenDropHint)}</span>`;
+                return;
+            }
+
+            const { byId, childrenById } = buildIndex();
+            const parentNodes = (entry.parents ?? [])
+                .map(pid => byId.get(pid))
+                .filter(Boolean);
+            const childNodes = childrenById.get(entry.id) ?? [];
+
+            const makeChip = (node, onUnlink) => {
+                const chip = document.createElement("span");
+                chip.style.cssText = S.chip;
+                chip.title = `${node.entry.title} (${node.cat}) — ${CONFIG.labels.jumpTooltip}`;
+                chip.innerHTML = `
+                    <span style="${S.chipText}">${escapeAttr(node.entry.title)}</span>
+                    <i class="${escapeAttr(CONFIG.icons.miniDelete)}" data-unlink="1" style="${S.chipUnlink}" title="${escapeAttr(CONFIG.labels.unlinkTooltip)}"></i>
+                `;
+                chip.addEventListener("click", (e) => {
+                    if (e.target.dataset.unlink) return;
+                    selectEntry(node.cat, node.idx);
+                });
+                const unlinkIcon = chip.querySelector("[data-unlink]");
+                unlinkIcon.addEventListener("mouseenter", () => { unlinkIcon.style.opacity = "1"; unlinkIcon.style.color = "#ff5555"; });
+                unlinkIcon.addEventListener("mouseleave", () => { unlinkIcon.style.opacity = "0.65"; unlinkIcon.style.color = ""; });
+                unlinkIcon.addEventListener("click", async (e) => {
+                    e.stopPropagation();
+                    await onUnlink();
+                });
+                return chip;
+            };
+
+            if (!parentNodes.length) {
+                parentsChips.innerHTML = `<span style="font-size:11px;opacity:0.45;">${escapeAttr(CONFIG.labels.parentsDropHint)}</span>`;
+            } else {
+                for (const pNode of parentNodes) {
+                    parentsChips.appendChild(makeChip(pNode, async () => {
+                        entry.parents = entry.parents.filter(id => id !== pNode.entry.id);
+                        await persist(CONFIG.notifications.linkedUpdated);
+                        renderRelations(entry);
+                        renderList();
+                    }));
+                }
+            }
+
+            if (!childNodes.length) {
+                childrenChips.innerHTML = `<span style="font-size:11px;opacity:0.45;">${escapeAttr(CONFIG.labels.childrenDropHint)}</span>`;
+            } else {
+                for (const cNode of childNodes) {
+                    childrenChips.appendChild(makeChip(cNode, async () => {
+                        cNode.entry.parents = (cNode.entry.parents ?? []).filter(id => id !== entry.id);
+                        await persist(CONFIG.notifications.linkedUpdated);
+                        renderRelations(entry);
+                        renderList();
+                    }));
+                }
+            }
+        };
+
         const selectEntry = (cat, idx) => {
             selected = { cat, idx };
             const entry = snippets[cat]?.[idx] ?? null;
             titleInp.value = entry?.title ?? "";
             setMetadataDisplay(entry);
+            renderRelations(entry);
             setEditorHtml(entry?.content ?? "");
             if (cat && Object.keys(snippets).includes(cat)) {
                 catSel.value = cat;
@@ -560,6 +729,7 @@ await foundry.applications.api.DialogV2.wait({
             }
 
             const deletedTitle = entry.title || deriveTitle(entry.content);
+            const categoryWillBeEmpty = snippets[cat].length === 1;
             snippets[cat].splice(idx, 1);
 
             if (selected.cat === cat) {
@@ -567,17 +737,17 @@ await foundry.applications.api.DialogV2.wait({
                     selected = { cat: "", idx: -1 };
                     titleInp.value = "";
                     setMetadataDisplay(null);
+                    renderRelations(null);
                     setEditorHtml("");
                 } else if (selected.idx > idx) {
                     selected.idx--;
                 }
             }
 
-            if (await persist(fmt(CONFIG.notifications.deleted, { title: deletedTitle }), true)) {
-                syncCategoryDropdowns();
-                renderList();
-            }
+            await persist(fmt(CONFIG.notifications.deleted, { title: deletedTitle }), categoryWillBeEmpty);
             syncCategoryDropdowns();
+            const activeEntry = selected.cat && selected.idx >= 0 ? snippets[selected.cat]?.[selected.idx] : null;
+            renderRelations(activeEntry);
             renderList();
         };
 
@@ -603,6 +773,7 @@ await foundry.applications.api.DialogV2.wait({
             const query = searchInp.value.trim().toLowerCase();
             const sortMode = sortSel.value || "manual";
             const isManualSort = sortMode === "manual";
+            const { childrenById } = buildIndex();
             listEl.innerHTML = "";
 
             for (const [cat, entries] of Object.entries(snippets)) {
@@ -646,7 +817,7 @@ await foundry.applications.api.DialogV2.wait({
                     snippets[cat].push(moved);
                     selected = { cat, idx: snippets[cat].length - 1 };
                     dragState = null;
-                    await persist();
+                    await persist(null, true);
                     syncCategoryDropdowns();
                     renderList();
                 });
@@ -654,20 +825,29 @@ await foundry.applications.api.DialogV2.wait({
 
                 for (const { entry, idx, title, plain } of matching) {
                     const isActive = selected.cat === cat && selected.idx === idx;
+                    const pCount = entry.parents?.length ?? 0;
+                    const cCount = childrenById.get(entry.id)?.length ?? 0;
+
+                    const badges = [
+                        pCount ? `<span style="${S.relBadge}" title="${pCount} predecessor(s)">↑${pCount}</span>` : "",
+                        cCount ? `<span style="${S.relBadge}" title="${cCount} sub-entry/ies">↓${cCount}</span>` : ""
+                    ].join("");
+
                     const dateInfo = `Created: ${formatDisplayDate(entry.created)} | Modified: ${formatDisplayDate(entry.modified)}`;
                     const tooltip = plain && plain !== title
                         ? `${title}\n${dateInfo}\n\n${plain}`
                         : `${title}\n${dateInfo}`;
 
                     const row = document.createElement("div");
-                    row.draggable = isManualSort;
+                    row.draggable = true; // Always draggable so entries can be dropped into Predecessors/Dependents
                     row.style.cssText = S.itemBase + (isActive ? S.itemActive : "");
-                    const gripStyle = isManualSort ? S.grip : `${S.grip}opacity:0.2;cursor:not-allowed;`;
-                    const gripTitle = isManualSort ? CONFIG.tooltips.dragGrip : CONFIG.labels.dragDisabledHint;
+                    const gripStyle = isManualSort ? S.grip : `${S.grip}opacity:0.35;`;
+                    const gripTitle = isManualSort ? CONFIG.tooltips.dragGrip : CONFIG.labels.dragLinkOnlyHint;
 
                     row.innerHTML = `
                         <i class="${escapeAttr(CONFIG.icons.dragGrip)}" style="${gripStyle}" title="${escapeAttr(gripTitle)}"></i>
                         <span style="${S.text}" title="${escapeAttr(tooltip)}">${escapeAttr(title)}</span>
+                        ${badges}
                         <i class="${escapeAttr(CONFIG.icons.miniDelete)}" data-del="1" style="${S.delMini}" title="${escapeAttr(CONFIG.tooltips.miniDelete)}"></i>
                     `;
 
@@ -691,11 +871,15 @@ await foundry.applications.api.DialogV2.wait({
                         await confirmAndDelete(cat, idx, e.shiftKey);
                     });
 
+                    row.addEventListener("dragstart", e => {
+                        dragState = { cat, idx, id: entry.id };
+                        e.dataTransfer.effectAllowed = "all";
+                    });
+                    row.addEventListener("dragend", () => {
+                        dragState = null;
+                    });
+
                     if (isManualSort) {
-                        row.addEventListener("dragstart", e => {
-                            dragState = { cat, idx };
-                            e.dataTransfer.effectAllowed = "move";
-                        });
                         row.addEventListener("dragover", e => {
                             e.preventDefault();
                             const rect = row.getBoundingClientRect();
@@ -715,6 +899,7 @@ await foundry.applications.api.DialogV2.wait({
                             row.style.borderBottom = "";
                             if (!dragState) return;
 
+                            const sourceCatEmpty = dragState.cat !== cat && snippets[dragState.cat].length === 1;
                             const [moved] = snippets[dragState.cat].splice(dragState.idx, 1);
                             let targetIdx = idx;
                             if (dragState.cat === cat && dragState.idx < idx) targetIdx--;
@@ -723,7 +908,7 @@ await foundry.applications.api.DialogV2.wait({
                             snippets[cat].splice(targetIdx, 0, moved);
                             selected = { cat, idx: targetIdx };
                             dragState = null;
-                            await persist();
+                            await persist(null, sourceCatEmpty);
                             syncCategoryDropdowns();
                             renderList();
                         });
@@ -735,6 +920,69 @@ await foundry.applications.api.DialogV2.wait({
                 listEl.appendChild(group);
             }
         };
+
+        // Wire up Predecessors (Parents) & Dependents (Sub-entries) drop zones
+        const bindRelationDropZone = (zoneEl, mode) => {
+            zoneEl.addEventListener("dragover", e => {
+                e.preventDefault();
+                zoneEl.style.outline = "2px dashed var(--color-border-highlight)";
+                zoneEl.style.background = "rgba(255,140,0,0.12)";
+            });
+            zoneEl.addEventListener("dragleave", () => {
+                zoneEl.style.outline = "";
+                zoneEl.style.background = "rgba(0,0,0,0.12)";
+            });
+            zoneEl.addEventListener("drop", async e => {
+                e.preventDefault();
+                zoneEl.style.outline = "";
+                zoneEl.style.background = "rgba(0,0,0,0.12)";
+                if (!dragState) return;
+
+                const draggedNode = snippets[dragState.cat]?.[dragState.idx];
+                dragState = null;
+                if (!draggedNode) return;
+
+                const currentEntry = (selected.cat && selected.idx >= 0)
+                    ? snippets[selected.cat]?.[selected.idx]
+                    : null;
+
+                if (!currentEntry) {
+                    return ui.notifications.warn(CONFIG.notifications.selectFirstToLink);
+                }
+                if (draggedNode.id === currentEntry.id) {
+                    return ui.notifications.warn(CONFIG.notifications.cannotLinkSelf);
+                }
+
+                const { byId } = buildIndex();
+
+                if (mode === "parents") {
+                    // Dragged entry becomes parent of currentEntry
+                    if ((currentEntry.parents ?? []).includes(draggedNode.id)) {
+                        return ui.notifications.info(CONFIG.notifications.alreadyLinked);
+                    }
+                    if (isAncestorOf(currentEntry.id, draggedNode.id, byId)) {
+                        return ui.notifications.warn(CONFIG.notifications.cycleBlocked);
+                    }
+                    currentEntry.parents = [...(currentEntry.parents ?? []), draggedNode.id];
+                } else {
+                    // CurrentEntry becomes parent of draggedNode (draggedNode is sub-entry)
+                    if ((draggedNode.parents ?? []).includes(currentEntry.id)) {
+                        return ui.notifications.info(CONFIG.notifications.alreadyLinked);
+                    }
+                    if (isAncestorOf(draggedNode.id, currentEntry.id, byId)) {
+                        return ui.notifications.warn(CONFIG.notifications.cycleBlocked);
+                    }
+                    draggedNode.parents = [...(draggedNode.parents ?? []), currentEntry.id];
+                }
+
+                await persist(CONFIG.notifications.linkedUpdated);
+                renderRelations(currentEntry);
+                renderList();
+            });
+        };
+
+        bindRelationDropZone(parentsZone, "parents");
+        bindRelationDropZone(childrenZone, "children");
 
         const getTargetCategory = () => {
             if (catSel.value === "__new__") {
@@ -783,13 +1031,16 @@ await foundry.applications.api.DialogV2.wait({
                 title: titleVal,
                 content: htmlVal,
                 created: existing?.created || nowIso,
-                modified: nowIso
+                modified: nowIso,
+                parents: existing?.parents ? [...existing.parents] : []
             };
 
+            let categoryEmptied = false;
             if (existing) {
                 if (selected.cat === targetCat) {
                     snippets[targetCat][selected.idx] = updatedEntry;
                 } else {
+                    categoryEmptied = snippets[selected.cat].length === 1;
                     snippets[selected.cat].splice(selected.idx, 1);
                     snippets[targetCat].push(updatedEntry);
                     selected = { cat: targetCat, idx: snippets[targetCat].length - 1 };
@@ -800,9 +1051,10 @@ await foundry.applications.api.DialogV2.wait({
             }
 
             setMetadataDisplay(updatedEntry);
+            renderRelations(updatedEntry);
             catNew.value = "";
             catNew.style.display = "none";
-            if (await persist(CONFIG.notifications.updated)) {
+            if (await persist(CONFIG.notifications.updated, categoryEmptied)) {
                 syncCategoryDropdowns();
                 renderList();
             }
@@ -823,12 +1075,14 @@ await foundry.applications.api.DialogV2.wait({
                 title: titleVal,
                 content: htmlVal,
                 created: nowIso,
-                modified: nowIso
+                modified: nowIso,
+                parents: []
             };
 
             snippets[targetCat].push(newEntry);
             selected = { cat: targetCat, idx: snippets[targetCat].length - 1 };
             setMetadataDisplay(newEntry);
+            renderRelations(newEntry);
             catNew.value = "";
             catNew.style.display = "none";
             if (await persist(fmt(CONFIG.notifications.added, { title: titleVal, category: targetCat }))) {
@@ -850,7 +1104,7 @@ await foundry.applications.api.DialogV2.wait({
             const filename = `${exportFilenamePrefix}-${safeUser}-${dateStr}.json`;
             const payload = {
                 format: "foundry-character-snippets",
-                version: 2,
+                version: 3,
                 exportedAt: new Date().toISOString(),
                 exportedBy: game.user.name,
                 snippets
@@ -911,10 +1165,6 @@ await foundry.applications.api.DialogV2.wait({
 
                 let noteMsg = "";
                 if (mode === "replace") {
-                    if (await persist(noteMsg, mode === "replace")) {
-                        syncCategoryDropdowns();
-                        renderList();
-                    }
                     const existingCount = countEntries(snippets);
                     if (existingCount > 0) {
                         const confirmedOverwrite = await foundry.applications.api.DialogV2.confirm({
@@ -929,7 +1179,6 @@ await foundry.applications.api.DialogV2.wait({
                     snippets = imported;
                     noteMsg = fmt(CONFIG.notifications.importedReplaced, { count: totalIncoming });
                 } else {
-                    // Build lookup map of existing entries by hidden ID
                     const existingById = new Map();
                     for (const [cat, items] of Object.entries(snippets)) {
                         items.forEach((item, idx) => {
@@ -950,9 +1199,11 @@ await foundry.applications.api.DialogV2.wait({
                             if (match) {
                                 const incomingMod = Date.parse(incomingItem.modified ?? "") || 0;
                                 const existingMod = Date.parse(match.item.modified ?? "") || 0;
+                                const parentsChanged = JSON.stringify(incomingItem.parents ?? []) !== JSON.stringify(match.item.parents ?? []);
                                 const hasChanged = incomingItem.title !== match.item.title
                                     || incomingItem.content !== match.item.content
-                                    || cat !== match.cat;
+                                    || cat !== match.cat
+                                    || parentsChanged;
 
                                 if (hasChanged && incomingMod > existingMod) {
                                     const mergedItem = {
@@ -970,7 +1221,6 @@ await foundry.applications.api.DialogV2.wait({
                                     skippedCount++;
                                 }
                             } else {
-                                // Fallback duplicate guard for external JSON lacking matching IDs
                                 const exactDuplicate = snippets[cat].some(
                                     ex => ex.title === incomingItem.title && ex.content === incomingItem.content
                                 );
@@ -996,19 +1246,19 @@ await foundry.applications.api.DialogV2.wait({
                     });
                 }
 
-                const firstC = Object.keys(snippets)[0] ?? CONFIG.labels.defaultCategory;
-                if (snippets[firstC]?.length) {
-                    selectEntry(firstC, 0);
-                } else {
-                    selected = { cat: "", idx: -1 };
-                    titleInp.value = "";
-                    setMetadataDisplay(null);
-                    setEditorHtml("");
-                }
-
-                if (await persist(noteMsg)) {
+                if (await persist(noteMsg, mode === "replace")) {
                     syncCategoryDropdowns();
-                    renderList();
+                    const firstC = Object.keys(snippets)[0] ?? CONFIG.labels.defaultCategory;
+                    if (snippets[firstC]?.length) {
+                        selectEntry(firstC, 0);
+                    } else {
+                        selected = { cat: "", idx: -1 };
+                        titleInp.value = "";
+                        setMetadataDisplay(null);
+                        renderRelations(null);
+                        setEditorHtml("");
+                        renderList();
+                    }
                 }
             });
             fileInput.click();
@@ -1022,23 +1272,25 @@ await foundry.applications.api.DialogV2.wait({
             if (!ok) return;
             const { data } = normalizeData(foundry.utils.deepClone(CONFIG.defaults));
             snippets = data;
-            const firstC = Object.keys(snippets)[0];
-            if (firstC && snippets[firstC]?.length) {
-                selectEntry(firstC, 0);
-            } else {
-                selected = { cat: "", idx: -1 };
-                titleInp.value = "";
-                setMetadataDisplay(null);
-                setEditorHtml("");
-            }
             if (await persist(CONFIG.notifications.restored, true)) {
                 syncCategoryDropdowns();
-                renderList();
+                const firstC = Object.keys(snippets)[0];
+                if (firstC && snippets[firstC]?.length) {
+                    selectEntry(firstC, 0);
+                } else {
+                    selected = { cat: "", idx: -1 };
+                    titleInp.value = "";
+                    setMetadataDisplay(null);
+                    renderRelations(null);
+                    setEditorHtml("");
+                    renderList();
+                }
             }
         });
 
         titleInp.value = firstEntry?.title ?? "";
         setMetadataDisplay(firstEntry);
+        renderRelations(firstEntry);
         setEditorHtml(firstEntry?.content ?? "");
         syncCategoryDropdowns();
         renderList();
