@@ -88,6 +88,25 @@ const DEFAULT_PUNCHLINES = {
         { title: "Grog Ration for the Fastest Watch", content: "Step lively, you salt-soaked layabouts! Grog ration goes to the watch that sets the fastest brace!" },
         { title: "Quartermaster’s Ledger Is Open", content: "Quartermaster’s ledger is open! Line up by the mainmast for your share—crippled limbs paid first, cowards paid nothing!" },
         { title: "Spanish Doubloon Nailed to the Mast", content: "Eyes aloft, mouths shut! The first man to spot a fat merchantman gets a Spanish doubloon nailed to the mast!" }
+    ],
+
+    "Improvisations": [
+        {
+            "title": "Aehm, ...[[cal.format MMMM DD YYYY]] Run y…",
+            "content": "<figure><img src=\"https://static.dw.com/image/38937595_605.jpg\" alt=\"Your first Mate\"><figcaption>Aehm, ...</figcaption></figure><div style=\"text-align:center;width:100%;\"><p>[[cal.format MMMM DD YYYY]] Run you fools!</p></div>"
+        },
+        {
+            "title": ". sdfsfdf",
+            "content": "<iframe style=\"width: 100%; aspect-ratio: 16 / 9;\" src=\"https://www.youtube.com/embed/6qTghUgMOeY?list=PLR5APJwPaxYLjxW0xyiE8CZXOj0a2W9ms\" title=\"Two Steps From Hell - Impossible (feat. Merethe Soltvedt)\"></iframe>"
+        },
+        {
+            "title": "Vintage Photo",
+            "content": "<img src=\"https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQ_XDJygB9zOdZ9B592E3pELkek7rPFU8Mm87QmLn4Aig&amp;s=10\" alt=\"Vintage photo\" style=\"\n      display: block; max-width: 100%; filter: sepia(0.65) contrast(1.1) brightness(0.9) saturate(0.85); box-shadow: inset 0 0 30px rgba(60, 40, 15, 0.8)\">"
+        },
+        {
+            "title": "Damaged Vintage Photo",
+            "content": "<img src=\"https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQ_XDJygB9zOdZ9B592E3pELkek7rPFU8Mm87QmLn4Aig&amp;s=10\" alt=\"Organically worn vintage photo\" style=\"\n      display: block; max-width: 100%; filter: sepia(0.7) contrast(1.12) brightness(0.9) saturate(0.85); clip-path: polygon(\n        2% 2.5%, 5% 0.5%, 14% 0%, 16.5% 2.8%, 19% 2.5%, 22% 0.3%, 44% 0.5%, 45.5% 1.6%, 47% 0%, 63% 0.2%, 66% 1.4%, 72% 0%, 84% 0.4%, 87% 3%, 90% 2.8%, 92% 0.5%, 97.5% 2%,\n        99.5% 6%, 98.8% 24%, 97.2% 27%, 99.5% 31%, 99.2% 49%, 98.2% 50.5%, 99.6% 52%, 99.4% 74%, 96.8% 77%, 97.2% 81%, 99.5% 84%, 98.8% 95%, 97% 98%,\n        92% 99.6%, 81% 99%, 78.5% 97%, 75% 99.5%, 53% 99.2%, 51% 98%, 49.5% 99.6%, 29% 99%, 25% 96.8%, 21% 97.2%, 18% 99.6%, 7% 99%, 2.5% 97%,\n        0.5% 92%, 1% 79%, 2.8% 76%, 0.6% 72%, 0.4% 51%, 1.6% 49.5%, 0.5% 48%, 0.8% 28%, 2.5% 25%, 2.2% 21%, 0.5% 18%, 1% 5%\n      )\">"
+        }
     ]
 };
 
@@ -158,10 +177,19 @@ if (!rawSaved) {
 }
 let punchlines = rawSaved;
 
-const token = canvas.tokens.controlled[0];
-const actor = token?.actor ?? game.user.character;
-const speakerName = token?.name ?? actor?.name ?? game.user.name;
+const getActiveSpeaker = () => {
+    const token = canvas.tokens.controlled[0];
+    const actor = token?.actor ?? game.user.character;
+    const name = token?.name ?? actor?.name ?? game.user.name;
+    const speaker = token
+        ? ChatMessage.getSpeaker({ token: token.document })
+        : actor
+            ? ChatMessage.getSpeaker({ actor })
+            : ChatMessage.getSpeaker();
+    return { name, speaker };
+};
 
+const initialSpeaker = getActiveSpeaker();
 const firstCat = Object.keys(punchlines)[0] ?? "General";
 const firstEntry = punchlines[firstCat]?.[0] ?? { title: "", content: "" };
 let selected = { cat: firstCat, idx: punchlines[firstCat]?.length ? 0 : -1 };
@@ -169,7 +197,7 @@ let dragState = null;
 
 // Inline styles only — DialogV2 sanitizes out <style> tags
 const S = {
-    wrap: "display:grid;grid-template-columns:320px 1fr;gap:12px;height:580px;overflow:hidden;",
+    wrap: "display:grid;grid-template-columns:320px 1fr;gap:12px;height:620px;overflow:hidden;",
     left: "display:grid;grid-template-rows:auto 1fr;gap:6px;border-right:1px solid var(--color-border-light-tertiary);padding-right:10px;height:100%;min-height:0;overflow:hidden;",
     filter: "display:flex;gap:4px;",
     list: "overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:4px;min-height:0;",
@@ -198,7 +226,7 @@ const content = `
   <div style="${S.right}">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
       <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-        <strong>Speaking as:</strong> <span style="color:var(--color-text-hyperlink);">${escapeAttr(speakerName)}</span>
+        <strong>Speaking as:</strong> <span id="pst-speaker-name" style="color:var(--color-text-hyperlink);">${escapeAttr(initialSpeaker.name)}</span>
         <span style="opacity:0.65;font-size:11px;margin-left:6px;">(Saved to ${escapeAttr(game.user.name)})</span>
       </div>
       <button type="button" id="pst-reset-btn" style="flex:0 0 auto;width:auto;font-size:11px;padding:2px 8px;" title="Restore your personal list to defaults">
@@ -220,19 +248,24 @@ const content = `
     <div id="pst-editor-box" style="${S.editorBox}"></div>
 
     <div style="${S.controls}">
-      <button type="button" id="pst-update-btn" style="flex:1;"><i class="fa-solid fa-pen-to-square"></i> Update Selected</button>
-      <button type="button" id="pst-add-btn" style="flex:1;"><i class="fa-solid fa-plus"></i> Save as New</button>
+      <button type="button" id="pst-talk-btn" style="flex:1.2;font-weight:bold;"><i class="fa-solid fa-comment-dots"></i> Talk</button>
+      <button type="button" id="pst-update-btn" style="flex:1;"><i class="fa-solid fa-pen-to-square"></i> Update</button>
+      <button type="button" id="pst-add-btn" style="flex:1;"><i class="fa-solid fa-plus"></i> Save New</button>
       <button type="button" id="pst-del-btn" style="flex:0 0 auto;width:auto;padding:0 10px;" title="Delete selected"><i class="fa-solid fa-trash"></i></button>
     </div>
   </div>
 </div>`;
 
 let resizeObserver = null;
+let controlTokenHookId = null;
 
 await foundry.applications.api.DialogV2.wait({
     window: { title: "Pirate's Silver Tongue", icon: "fa-solid fa-skull-crossbones", resizable: true },
     position: { width: 920, height: 740 },
     content,
+    buttons: [
+        { action: "close", label: "Hold Tongue", icon: "fa-solid fa-xmark" }
+    ],
     render: (ev, dlg) => {
         const el = dlg.element;
         const wrapEl = el.querySelector("#pst-wrap");
@@ -252,6 +285,13 @@ await foundry.applications.api.DialogV2.wait({
         resizeObserver = new ResizeObserver(syncWrapHeight);
         resizeObserver.observe(el);
 
+        const speakerNameEl = el.querySelector("#pst-speaker-name");
+        const refreshSpeakerLabel = () => {
+            if (speakerNameEl) speakerNameEl.textContent = getActiveSpeaker().name;
+        };
+        if (controlTokenHookId !== null) Hooks.off("controlToken", controlTokenHookId);
+        controlTokenHookId = Hooks.on("controlToken", refreshSpeakerLabel);
+
         const listEl = el.querySelector("#pst-list");
         const filterSel = el.querySelector("#pst-cat-filter");
         const searchInp = el.querySelector("#pst-search");
@@ -259,6 +299,7 @@ await foundry.applications.api.DialogV2.wait({
         const catNew = el.querySelector("#pst-cat-new");
         const titleInp = el.querySelector("#pst-title-inp");
         const editorBox = el.querySelector("#pst-editor-box");
+        const talkBtn = el.querySelector("#pst-talk-btn");
         const updateBtn = el.querySelector("#pst-update-btn");
         const addBtn = el.querySelector("#pst-add-btn");
         const delBtn = el.querySelector("#pst-del-btn");
@@ -466,6 +507,17 @@ await foundry.applications.api.DialogV2.wait({
             catNew.style.display = catSel.value === "__new__" ? "block" : "none";
         });
 
+        talkBtn.addEventListener("click", async () => {
+            const htmlVal = getEditorHtml();
+            if (!hasPayload(htmlVal)) return ui.notifications.warn("Nothing to say.");
+            const { speaker } = getActiveSpeaker();
+            await ChatMessage.create({
+                speaker,
+                content: htmlVal,
+                style: CONST.CHAT_MESSAGE_STYLES.IC
+            });
+        });
+
         updateBtn.addEventListener("click", async () => {
             const htmlVal = getEditorHtml();
             if (!hasPayload(htmlVal)) return ui.notifications.warn("Content cannot be empty.");
@@ -549,29 +601,12 @@ await foundry.applications.api.DialogV2.wait({
         syncCategoryDropdowns();
         renderList();
     },
-    close: () => resizeObserver?.disconnect(),
-    buttons: [
-        {
-            action: "talk",
-            label: "Talk",
-            icon: "fa-solid fa-comment-dots",
-            default: true,
-            callback: async (ev, btn, dlg) => {
-                const html = dlg.element.querySelector("#pst-editor")?.value?.trim();
-                if (!hasPayload(html)) return;
-                const speaker = token
-                    ? ChatMessage.getSpeaker({ token: token.document })
-                    : actor
-                        ? ChatMessage.getSpeaker({ actor })
-                        : ChatMessage.getSpeaker();
-                await ChatMessage.create({
-                    speaker,
-                    content: html,
-                    style: CONST.CHAT_MESSAGE_STYLES.IC
-                });
-            }
-        },
-        { action: "cancel", label: "Hold Tongue", icon: "fa-solid fa-xmark" }
-    ],
+    close: () => {
+        resizeObserver?.disconnect();
+        if (controlTokenHookId !== null) {
+            Hooks.off("controlToken", controlTokenHookId);
+            controlTokenHookId = null;
+        }
+    },
     rejectClose: false
 });
