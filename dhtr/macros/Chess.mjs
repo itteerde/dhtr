@@ -41,7 +41,6 @@ function algebraicToCoord(sq) {
     return (r >= 0 && c >= 0) ? { r, c } : null;
 }
 
-// Serialize state into a standard 6-field FEN string
 function stateToFEN(state) {
     const rows = [];
     for (let r = 0; r < 8; r++) {
@@ -71,12 +70,10 @@ function stateToFEN(state) {
     return `${rows.join("/")} ${state.turn} ${castlingStr} ${epStr} ${state.halfMoveClock} ${state.fullMoveNumber}`;
 }
 
-// Extract the 4-field FIDE position identity key (board + turn + castling + en passant)
 function getPositionKey(state) {
     return stateToFEN(state).split(" ").slice(0, 4).join(" ");
 }
 
-// Parse a 6-field FEN string into board & rule fields
 function parseFEN(fen) {
     const parts = (fen || INITIAL_FEN).trim().split(/\s+/);
     const rankStrings = parts[0].split("/");
@@ -110,7 +107,7 @@ function parseFEN(fen) {
 
 /**
  * ============================================================================
- * STATE MANAGEMENT (COMPACT FEN + PGN HISTORY IN USER & CHAT FLAGS)
+ * STATE MANAGEMENT (USER FLAGS, PREFERENCES & CHAT SYNC)
  * ============================================================================
  */
 function getDefaultState() {
@@ -118,21 +115,23 @@ function getDefaultState() {
     const state = {
         ...base,
         fen: INITIAL_FEN,
-        positionHistory: [], // Array of 4-field FEN keys for 3x / 5x repetition
-        pgnMoves: [],        // Standard SAN move list (e.g., ["e4", "e5", "Nf3"])
+        positionHistory: [],
+        pgnMoves: [],
         repetitionCount: 1,
-        status: "playing",   // "playing" | "checkmate" | "stalemate" | "draw"
+        status: "playing",
         statusMessage: "",
         lastMove: null,
-        lastMoveCoords: null
+        lastMoveCoords: null,
+        // Local user UI preferences (preserved across board syncs & resets)
+        flipped: false,
+        whisperTo: "" // "" = Public chat, or a Foundry User ID
     };
     state.positionHistory.push(getPositionKey(state));
     return state;
 }
 
-function hydrateState(saved) {
+function hydrateState(saved, existingPrefs = null) {
     if (!saved) return getDefaultState();
-    // Reconstruct from saved FEN if available, otherwise fall back to saved board
     const base = saved.fen ? parseFEN(saved.fen) : parseFEN(INITIAL_FEN);
     if (!saved.fen && saved.board) base.board = foundry.utils.deepClone(saved.board);
 
@@ -145,7 +144,9 @@ function hydrateState(saved) {
         status: saved.status || "playing",
         statusMessage: saved.statusMessage || "",
         lastMove: saved.lastMove || null,
-        lastMoveCoords: saved.lastMoveCoords || null
+        lastMoveCoords: saved.lastMoveCoords || null,
+        flipped: existingPrefs ? Boolean(existingPrefs.flipped) : Boolean(saved.flipped),
+        whisperTo: existingPrefs ? (existingPrefs.whisperTo || "") : (saved.whisperTo || "")
     };
 
     if (state.positionHistory.length === 0) {
@@ -154,8 +155,24 @@ function hydrateState(saved) {
     return state;
 }
 
-// Serialize only compact correspondence-chess data into the Flag
-function serializeForFlag(state) {
+// Serialize game state + user preferences for the User flag
+function serializeForUserFlag(state) {
+    return {
+        fen: stateToFEN(state),
+        positionHistory: state.positionHistory,
+        pgnMoves: state.pgnMoves,
+        repetitionCount: state.repetitionCount,
+        status: state.status,
+        statusMessage: state.statusMessage,
+        lastMove: state.lastMove,
+        lastMoveCoords: state.lastMoveCoords,
+        flipped: Boolean(state.flipped),
+        whisperTo: state.whisperTo || ""
+    };
+}
+
+// Serialize game state only for ChatMessage flags (so pulling doesn't overwrite opponent's orientation/whisper settings)
+function serializeForChatFlag(state) {
     return {
         fen: stateToFEN(state),
         positionHistory: state.positionHistory,
@@ -174,15 +191,15 @@ function loadUserState() {
 }
 
 async function saveUserState(state) {
-    await game.user.setFlag(CONFIG.flagScope, CONFIG.flagKey, serializeForFlag(state));
+    await game.user.setFlag(CONFIG.flagScope, CONFIG.flagKey, serializeForUserFlag(state));
 }
 
-function findLatestChatState() {
+function findLatestChatState(currentPrefs) {
     const messages = game.messages.contents;
     for (let i = messages.length - 1; i >= 0; i--) {
         const flagData = messages[i].getFlag(CONFIG.flagScope, CONFIG.flagKey);
         if (flagData && (flagData.fen || flagData.board)) {
-            return hydrateState(flagData);
+            return hydrateState(flagData, currentPrefs);
         }
     }
     return null;
@@ -436,7 +453,6 @@ function hasInsufficientMaterial(board) {
     return false;
 }
 
-// Build Standard Algebraic Notation (SAN) with disambiguation for PGN log
 function buildSAN(state, move, isCapture, promotionChoice) {
     if (move.special === "castleK") return "O-O";
     if (move.special === "castleQ") return "O-O-O";
@@ -451,7 +467,6 @@ function buildSAN(state, move, isCapture, promotionChoice) {
         return `${prefix}${dest}${promo}`;
     }
 
-    // Disambiguate if another identical piece of the same color can reach (r2, c2)
     const peers = [];
     for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
@@ -494,17 +509,14 @@ function executeMove(state, move, promotionChoice = "q") {
     const type = movingPiece.toLowerCase();
     const isCapture = Boolean(capturedPiece) || move.special === "enPassant";
 
-    // Build SAN before mutating board
     let san = buildSAN(state, move, isCapture, promotionChoice);
 
-    // Update Half-Move Clock (FIDE 50-move / 75-move counter)
     if (type === "p" || isCapture) {
         state.halfMoveClock = 0;
     } else {
         state.halfMoveClock += 1;
     }
 
-    // Update Castling Rights
     if (movingPiece === "K") { state.castling.wK = false; state.castling.wQ = false; }
     if (movingPiece === "k") { state.castling.bK = false; state.castling.bQ = false; }
     if (move.r1 === 7 && move.c1 === 0) state.castling.wQ = false;
@@ -516,28 +528,23 @@ function executeMove(state, move, promotionChoice = "q") {
     if (move.r2 === 0 && move.c2 === 0) state.castling.bQ = false;
     if (move.r2 === 0 && move.c2 === 7) state.castling.bK = false;
 
-    // Update En Passant Target Square
     if (move.special === "doublePawn") {
         state.enPassant = { r: (move.r1 + move.r2) / 2, c: move.c1 };
     } else {
         state.enPassant = null;
     }
 
-    // Apply move to board
     state.board = applyMoveToBoard(state.board, move, promotionChoice);
 
-    // Switch turn & increment fullmove counter
     const nextTurn = color === "w" ? "b" : "w";
     if (color === "b") state.fullMoveNumber += 1;
     state.turn = nextTurn;
 
-    // Record 4-field position key and count repetitions
     const posKey = getPositionKey(state);
     state.positionHistory.push(posKey);
     const repCount = state.positionHistory.filter(k => k === posKey).length;
     state.repetitionCount = repCount;
 
-    // Evaluate Checkmate, Stalemate, and FIDE Automatic Draws
     const inCheck = isInCheck(state.board, nextTurn);
     const legalReplies = getAllLegalMoves(state, nextTurn);
 
@@ -551,12 +558,10 @@ function executeMove(state, move, promotionChoice = "q") {
             state.statusMessage = "Draw by Stalemate!";
         }
     } else if (repCount >= 5) {
-        // FIDE Article 9.6.1: Fivefold repetition is a mandatory automatic draw
         if (inCheck) san += "+";
         state.status = "draw";
         state.statusMessage = "Automatic Draw (Fivefold Repetition)!";
     } else if (state.halfMoveClock >= 150) {
-        // FIDE Article 9.6.2: 75 consecutive moves (150 plies) without pawn push or capture is mandatory draw
         if (inCheck) san += "+";
         state.status = "draw";
         state.statusMessage = "Automatic Draw (75-Move Rule)!";
@@ -577,7 +582,7 @@ function executeMove(state, move, promotionChoice = "q") {
 
 /**
  * ============================================================================
- * PROMOTION PICKER DIALOG (PLAIN TEXT LABELS FOR DIALOGV2)
+ * PROMOTION PICKER DIALOG
  * ============================================================================
  */
 async function promptPromotionChoice(color) {
@@ -607,6 +612,14 @@ let gameState = loadUserState();
 let selectedSquare = null;
 let cachedLegalMoves = [];
 
+function escapeHTML(str) {
+    return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
 function buildBoardHTML(state, selected, legalMoves) {
     const turnLabel = state.status === "playing"
         ? `${state.turn === "w" ? "White" : "Black"} to Move`
@@ -622,6 +635,22 @@ function buildBoardHTML(state, selected, legalMoves) {
         legalTargetMap.set(`${m.r2},${m.c2}`, m);
     }
 
+    // Row and column iteration order respects board flip state
+    const rowOrder = state.flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
+    const colOrder = state.flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
+
+    // Validate saved whisper target still exists in game.users
+    const validWhisperUser = state.whisperTo ? game.users.get(state.whisperTo) : null;
+    const activeWhisperId = validWhisperUser ? validWhisperUser.id : "";
+
+    let userOptionsHTML = `<option value="" ${activeWhisperId === "" ? "selected" : ""}>Public (Everyone)</option>`;
+    for (const u of game.users.contents) {
+        if (u.id === game.user.id) continue;
+        const isSelected = u.id === activeWhisperId ? "selected" : "";
+        const statusDot = u.active ? "●" : "○";
+        userOptionsHTML += `<option value="${u.id}" ${isSelected}>${statusDot} ${escapeHTML(u.name)}</option>`;
+    }
+
     let html = `
     <div class="fchess-container" style="display:flex; flex-direction:column; align-items:center; gap:6px; width:360px; margin:0 auto;">
       <div style="font-weight:bold; font-size:14px; display:flex; justify-content:space-between; width:356px; padding:0 2px;">
@@ -635,8 +664,10 @@ function buildBoardHTML(state, selected, legalMoves) {
       <div style="display:grid; grid-template-columns:repeat(8, 44px); grid-template-rows:repeat(8, 44px); width:356px; height:356px; border:2px solid #222; box-sizing:border-box; user-select:none;">
   `;
 
-    for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
+    for (let vi = 0; vi < 8; vi++) {
+        const r = rowOrder[vi];
+        for (let vj = 0; vj < 8; vj++) {
+            const c = colOrder[vj];
             const isLight = (r + c) % 2 === 0;
             const piece = state.board[r][c];
             const isSelected = selected && selected.r === r && selected.c === c;
@@ -659,6 +690,15 @@ function buildBoardHTML(state, selected, legalMoves) {
                 extraStyle = "box-shadow:inset 0 0 0 3px rgba(211, 47, 47, 0.85);";
             }
 
+            // Rank label on left-most visual column; File label on bottom-most visual row
+            const labelColor = isLight ? CONFIG.darkSquareColor : CONFIG.lightSquareColor;
+            const rankLabel = vj === 0
+                ? `<span style="position:absolute; top:1px; left:2px; font-size:9px; font-weight:bold; line-height:1; color:${labelColor}; pointer-events:none;">${RANKS[r]}</span>`
+                : "";
+            const fileLabel = vi === 7
+                ? `<span style="position:absolute; bottom:1px; right:2px; font-size:9px; font-weight:bold; line-height:1; color:${labelColor}; pointer-events:none;">${FILES[c]}</span>`
+                : "";
+
             let innerContent = "";
             if (piece) {
                 const pieceStyle = isWhite(piece)
@@ -671,8 +711,10 @@ function buildBoardHTML(state, selected, legalMoves) {
 
             html += `
         <div class="fchess-sq" data-r="${r}" data-c="${c}"
-             style="width:44px; height:44px; background-color:${bgColor}; ${extraStyle} display:flex; align-items:center; justify-content:center; font-size:32px; cursor:pointer; box-sizing:border-box;">
+             style="position:relative; width:44px; height:44px; background-color:${bgColor}; ${extraStyle} display:flex; align-items:center; justify-content:center; font-size:32px; cursor:pointer; box-sizing:border-box;">
+          ${rankLabel}
           ${innerContent}
+          ${fileLabel}
         </div>
       `;
         }
@@ -701,12 +743,23 @@ function buildBoardHTML(state, selected, legalMoves) {
     }
 
     html += `
-      <div style="display:flex; gap:6px; width:356px; margin-top:2px;">
+      <div style="display:flex; align-items:center; gap:6px; width:356px; margin-top:2px;">
+        <label style="font-size:12px; white-space:nowrap; display:flex; align-items:center; gap:4px;" title="Select player to whisper moves to (saved until changed)">
+          <i class="fas fa-user-secret"></i> Send To:
+        </label>
+        <select data-fchess-whisper style="flex:1; font-size:12px; height:26px; padding:0 4px;">
+          ${userOptionsHTML}
+        </select>
+        <button type="button" data-fchess-action="flipBoard" style="flex:0 0 auto; font-size:12px; height:26px; cursor:pointer; padding:0 8px;" title="Flip Board Orientation">
+          <i class="fas fa-retweet"></i> Flip (${state.flipped ? "Black" : "White"})
+        </button>
+      </div>
+      <div style="display:flex; gap:6px; width:356px;">
         <button type="button" data-fchess-action="syncChat" style="flex:1; font-size:12px; cursor:pointer; padding:4px 6px;">
           <i class="fas fa-download"></i> Pull from Chat
         </button>
         <button type="button" data-fchess-action="postChat" style="flex:1; font-size:12px; cursor:pointer; padding:4px 6px;">
-          <i class="fas fa-paper-plane"></i> Send to Chat
+          <i class="fas fa-paper-plane"></i> ${activeWhisperId ? "Whisper Move" : "Send to Chat"}
         </button>
         <button type="button" data-fchess-action="copyFEN" style="flex:0 0 auto; font-size:12px; cursor:pointer; padding:4px 8px;" title="Copy FEN & PGN">
           <i class="fas fa-copy"></i> FEN
@@ -720,10 +773,14 @@ function buildBoardHTML(state, selected, legalMoves) {
     return html;
 }
 
-function buildChatCardHTML(state, senderName) {
+function buildChatCardHTML(state, senderName, recipientName = null) {
+    // Chat card renders from the perspective of whoever just moved (or White if game start)
+    const rowOrder = [0, 1, 2, 3, 4, 5, 6, 7];
+    const colOrder = [0, 1, 2, 3, 4, 5, 6, 7];
+
     let miniGrid = `<div style="display:grid; grid-template-columns:repeat(8, 22px); grid-template-rows:repeat(8, 22px); border:1px solid #333; width:178px; margin:6px 0; box-sizing:border-box;">`;
-    for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
+    for (const r of rowOrder) {
+        for (const c of colOrder) {
             const bg = (r + c) % 2 === 0 ? CONFIG.lightSquareColor : CONFIG.darkSquareColor;
             const p = state.board[r][c];
             const color = p ? (isWhite(p) ? "color:#fff; text-shadow:0 0 2px #000;" : "color:#111;") : "";
@@ -737,13 +794,17 @@ function buildChatCardHTML(state, senderName) {
         ? `${state.turn === "w" ? "White" : "Black"}'s turn${state.statusMessage ? ` — <b>${state.statusMessage}</b>` : ""}`
         : `<b>${state.statusMessage}</b>`;
 
+    const whisperBadge = recipientName
+        ? ` <span style="font-size:11px; color:#7b1fa2;">(Whispered to ${escapeHTML(recipientName)})</span>`
+        : "";
+
     const pgnLine = state.pgnMoves.length > 0
         ? `<div style="font-family:monospace; font-size:11px; margin-top:4px; word-break:break-word;">${formatPGNMovetext(state.pgnMoves)}</div>`
         : "";
 
     return `
     <div class="fchess-chat-card">
-      <strong>♟️ Chess Move by ${senderName}</strong>
+      <strong>♟️ Chess Move by ${escapeHTML(senderName)}</strong>${whisperBadge}
       <div>Move: <b>${state.lastMove || "Initial Position"}</b> (${statusLine})</div>
       ${miniGrid}
       <div style="font-family:monospace; font-size:10px; color:#555; word-break:break-all;">FEN: ${state.fen}</div>
@@ -759,7 +820,11 @@ function buildChatCardHTML(state, senderName) {
  * ============================================================================
  */
 async function openChessDialog() {
-    const latestChat = findLatestChatState();
+    const latestChat = findLatestChatState({
+        flipped: gameState.flipped,
+        whisperTo: gameState.whisperTo
+    });
+
     if (latestChat && (latestChat.fen !== gameState.fen || latestChat.pgnMoves.length !== gameState.pgnMoves.length || latestChat.status !== gameState.status)) {
         const pull = await foundry.applications.api.DialogV2.confirm({
             window: { title: "Sync Chess Game?" },
@@ -794,6 +859,15 @@ async function openChessDialog() {
         const el = dialog.element;
         if (!el || el.dataset.fchessBound) return;
         el.dataset.fchessBound = "true";
+
+        // Persist whisper dropdown selection immediately on change
+        el.addEventListener("change", async (event) => {
+            const select = event.target.closest("[data-fchess-whisper]");
+            if (!select) return;
+            gameState.whisperTo = select.value || "";
+            await saveUserState(gameState);
+            refreshBoard();
+        });
 
         el.addEventListener("click", async (event) => {
             // 1. Board Square Click
@@ -858,7 +932,11 @@ async function openChessDialog() {
             if (!btn) return;
             const action = btn.dataset.fchessAction;
 
-            if (action === "claim3x") {
+            if (action === "flipBoard") {
+                gameState.flipped = !gameState.flipped;
+                await saveUserState(gameState);
+                refreshBoard();
+            } else if (action === "claim3x") {
                 if (gameState.status === "playing" && gameState.repetitionCount >= 3) {
                     gameState.status = "draw";
                     gameState.statusMessage = `Draw Claimed (Threefold Repetition)!`;
@@ -881,19 +959,30 @@ async function openChessDialog() {
                     ui.notifications.info("50-move rule draw claimed!");
                 }
             } else if (action === "postChat") {
-                await ChatMessage.create({
+                const targetUser = gameState.whisperTo ? game.users.get(gameState.whisperTo) : null;
+                const messageData = {
                     user: game.user.id,
                     speaker: { alias: game.user.name },
-                    content: buildChatCardHTML(gameState, game.user.name),
+                    content: buildChatCardHTML(gameState, game.user.name, targetUser?.name || null),
                     flags: {
                         [CONFIG.flagScope]: {
-                            [CONFIG.flagKey]: serializeForFlag(gameState)
+                            [CONFIG.flagKey]: serializeForChatFlag(gameState)
                         }
                     }
-                });
-                ui.notifications.info("Chess move sent to chat!");
+                };
+
+                if (targetUser) {
+                    // Whisper to target player (Foundry automatically includes the sender in whisper visibility)
+                    messageData.whisper = [targetUser.id];
+                }
+
+                await ChatMessage.create(messageData);
+                ui.notifications.info(targetUser ? `Chess move whispered to ${targetUser.name}!` : "Chess move sent to public chat!");
             } else if (action === "syncChat") {
-                const latest = findLatestChatState();
+                const latest = findLatestChatState({
+                    flipped: gameState.flipped,
+                    whisperTo: gameState.whisperTo
+                });
                 if (!latest) {
                     ui.notifications.warn("No chess board state found in recent chat messages.");
                     return;
@@ -909,7 +998,8 @@ async function openChessDialog() {
                 game.clipboard.copyPlainText(exportText);
                 ui.notifications.info("Copied FEN and PGN movetext to clipboard!");
             } else if (action === "resetBoard") {
-                gameState = getDefaultState();
+                const prefs = { flipped: gameState.flipped, whisperTo: gameState.whisperTo };
+                gameState = { ...getDefaultState(), ...prefs };
                 selectedSquare = null;
                 cachedLegalMoves = [];
                 await saveUserState(gameState);
