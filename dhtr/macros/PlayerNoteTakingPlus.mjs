@@ -1,8 +1,8 @@
 /**
  * Character Voice, Notes & Snippets (Foundry VTT v14)
  * Configurable per-user macro for character dialogue, quests, tasks, and session notes.
- * Supports hidden IDs, parent/child dependencies (1 level up/down via drag & drop),
- * created/modified timestamps, sorting, confirmation dialogs, and smart JSON import/export.
+ * Supports hidden IDs, status tracking, parent/child dependencies (1 level up/down via drag & drop),
+ * compact ChatMessage status & dependency rendering, timestamps, sorting, and smart JSON import/export.
  */
 
 const CONFIG = {
@@ -15,8 +15,16 @@ const CONFIG = {
     window: {
         title: "Character Voice, Notes & Snippets",
         icon: "fa-solid fa-book-open-reader",
-        width: 1000,
+        width: 1020,
         height: 780
+    },
+    statuses: {
+        none: { label: "None", color: "#888888", bg: "rgba(136,136,136,0.18)" },
+        active: { label: "Active", color: "#2b8cbe", bg: "rgba(43,140,190,0.22)" },
+        open: { label: "Open", color: "#d9822b", bg: "rgba(217,130,43,0.22)" },
+        completed: { label: "Completed", color: "#3d9970", bg: "rgba(61,153,112,0.22)" },
+        failed: { label: "Failed", color: "#c93b2b", bg: "rgba(201,59,43,0.22)" },
+        wontdo: { label: "Won't Do", color: "#7f8c8d", bg: "rgba(127,140,141,0.22)" }
     },
     labels: {
         speakingAs: "Speaking as:",
@@ -35,6 +43,7 @@ const CONFIG = {
         },
         dragLinkOnlyHint: "Drag onto Predecessors/Dependents to link (switch Sort to 'Manual Order' to reorder)",
         categoryLabel: "Category:",
+        statusLabel: "Status:",
         titleLabel: "Title:",
         titlePlaceholder: "Short label shown in the list...",
         createdLabel: "Created:",
@@ -44,6 +53,8 @@ const CONFIG = {
         parentsDropHint: "Drag entry here to set as parent / prerequisite...",
         childrenLabel: "Dependents / Sub-entries:",
         childrenDropHint: "Drag entry here to add as sub-task / dependent...",
+        chatPredecessorsLabel: "Predecessors:",
+        chatDependentsLabel: "Dependents:",
         unlinkTooltip: "Remove link",
         jumpTooltip: "Open linked entry",
         defaultCategory: "General",
@@ -104,39 +115,45 @@ const CONFIG = {
         "Quests": [
             {
                 id: "default_quest_sunken_bell",
-                title: "Active — The Sunken Bell of Oakhaven",
+                status: "active",
+                title: "The Sunken Bell of Oakhaven",
                 content: `<p><strong>Patron:</strong> Archivist Mirella <em>(Old Quarter Library)</em><br><strong>Reward:</strong> 250 gp + safe-conduct writ</p><ul><li>☐ Question the harbor master about the missing survey barge</li><li>☐ Recover the bronze sounding-bell before the spring tide</li><li>☑ Translate the rubbing from the sea-wall inscription</li></ul>`,
                 parents: []
             },
             {
                 id: "default_quest_red_lantern",
-                title: "Sub-Quest — Whispers at the Red Lantern",
+                status: "open",
+                title: "Whispers at the Red Lantern",
                 content: `<blockquote style="border-left: 3px solid #c99a2e; padding-left: 8px; margin: 4px 0;"><p style="margin: 0 0 4px 0;"><strong>Rumor / Hook</strong></p><p style="margin: 0;">Smugglers moving crates marked with a <em>crescent key</em> know where the survey barge went down.</p></blockquote>`,
                 parents: ["default_quest_sunken_bell"]
             },
             {
                 id: "default_quest_highwatch",
-                title: "Completed — Escort to Highwatch",
-                content: `<p><strong>Status:</strong> <span style="color: #4caf50;"><strong>✔ Resolved</strong></span></p><p>Delivered the sealed diplomatic satchel intact despite the ridge ambush. Captain Vane owes the party a favor.</p>`,
+                status: "completed",
+                title: "Escort to Highwatch",
+                content: `<p>Delivered the sealed diplomatic satchel intact despite the ridge ambush. Captain Vane owes the party a favor.</p>`,
                 parents: []
             }
         ],
         "Tasks": [
             {
                 id: "default_task_downtime",
+                status: "active",
                 title: "Session Prep & Downtime Checklist",
                 content: `<p><strong>Before Next Rest / Departure:</strong></p><ul><li>☐ Restock rations, torches, and healing supplies</li><li>☐ Identify the etched silver ring found in the vault</li><li>☐ Pay stable fees and collect repaired armor</li><li>☑ Split coin from the last contract</li></ul>`,
                 parents: []
             },
             {
                 id: "default_task_treasury",
-                title: "Sub-Task — Party Treasury & Loot Ledger",
+                status: "open",
+                title: "Party Treasury & Loot Ledger",
                 content: `<table style="width: 100%; border-collapse: collapse; font-size: 12px;"><thead><tr><th style="text-align: left; border-bottom: 1px solid currentColor; padding: 2px 4px;">Item / Fund</th><th style="text-align: left; border-bottom: 1px solid currentColor; padding: 2px 4px;">Holder / Notes</th></tr></thead><tbody><tr><td style="padding: 2px 4px;"><strong>420 gp</strong></td><td style="padding: 2px 4px;">Common party pouch</td></tr><tr><td style="padding: 2px 4px;"><strong>Scroll of Dispel</strong></td><td style="padding: 2px 4px;">Carried by party caster</td></tr><tr><td style="padding: 2px 4px;"><strong>Signet Ring</strong></td><td style="padding: 2px 4px;">Evidence — do not sell</td></tr></tbody></table>`,
                 parents: ["default_task_downtime"]
             },
             {
                 id: "default_task_shopping",
-                title: "Sub-Task — Crafting & Shopping Wishlist",
+                status: "open",
+                title: "Crafting & Shopping Wishlist",
                 content: `<p><strong>Target Gear & Components:</strong></p><ul><li><strong>Silvered Weapon Coating</strong> — check local alchemist</li><li><strong>Fine Spyglass</strong> — ~100 gp at the docks</li><li><strong>300 gp Diamond</strong> — spell component reserve</li></ul>`,
                 parents: ["default_task_downtime"]
             }
@@ -144,18 +161,21 @@ const CONFIG = {
         "Notes": [
             {
                 id: "default_note_corvus",
+                status: "none",
                 title: "NPC Dossier — Lord Corvus Vance",
                 content: `<div style="border: 1px solid rgba(140,140,160,0.45); background: rgba(140,140,160,0.08); padding: 8px; border-radius: 4px;"><p style="margin: 0 0 4px 0;"><strong>Corvus Vance</strong> — <em>Harbor Magistrate (Neutral / Cautious)</em></p><p style="margin: 0;"><strong>Notes:</strong> Speaks softly, always accompanied by two silent clerks. Secretly funding the dockworkers' guild against the merchant syndicate.</p></div>`,
                 parents: []
             },
             {
                 id: "default_note_glassworks",
+                status: "none",
                 title: "Location & Clues — The Glassworks",
                 content: `<p><strong>District:</strong> Lower Foundry • <strong>Watch Presence:</strong> Light after sundown</p><blockquote style="border-left: 3px solid #6b8cae; padding-left: 8px; margin: 4px 0;"><em>“The side cellar door unlocks only when the furnace damper is closed.”</em></blockquote>`,
                 parents: ["default_note_corvus"]
             },
             {
                 id: "default_note_recap",
+                status: "none",
                 title: "Session Recap Scratchpad",
                 content: `<p><strong>Key Events:</strong></p><ul><li>Arrived at the border checkpoint under heavy rain; bluffed past the inspection.</li><li>Met contact at the apothecary and learned the courier was intercepted.</li><li><strong>Next Session:</strong> Track the courier's wagon north toward the old quarry.</li></ul>`,
                 parents: []
@@ -163,42 +183,51 @@ const CONFIG = {
         ],
         "Combat & Dramatic Callouts": [
             {
+                status: "none",
                 title: "Battle Cry — Hold the Line",
                 content: `<p><em>*Steps forward, weapon raised, voice carrying over the din*</em></p><blockquote style="border-left: 3px solid #b83227; padding-left: 8px; margin: 4px 0;"><strong>“Hold your ground! Not one step back until the last of us is clear!”</strong></blockquote>`
             },
             {
+                status: "none",
                 title: "Tactical Warning — Flank Exposed",
                 content: `<p><strong style="color: #c96a1b;">⚠ ALERT:</strong> <em>“Watch the left flank—they’re trying to cut off our retreat! Cover the doorway!”</em></p>`
             },
             {
+                status: "none",
                 title: "Last Stand — Defiant Vow",
                 content: `<p><em>*Wipes blood from their lip and offers a cold, steady smile*</em></p><p>“You brought enough blades to start a war, friend—let’s see if you brought enough to finish one.”</p>`
             }
         ],
         "Social, Intrigue & Negotiation": [
             {
+                status: "none",
                 title: "Formal Proposal — Sealed Terms",
                 content: `<div style="border: 1px solid rgba(150,130,90,0.5); background: rgba(150,130,90,0.08); padding: 8px; border-radius: 4px;"><p style="margin: 0 0 4px 0;"><strong>A Mutual Proposition</strong></p><p style="margin: 0;"><em>“Silence costs nothing, information costs coin, and betrayal costs everything. Which currency are we dealing in tonight?”</em></p></div>`
             },
             {
+                status: "none",
                 title: "Subtle Whisper — Private Aside",
                 content: `<p style="opacity: 0.85;"><em>*Leans in just close enough to be heard beneath the ambient noise*</em><br>“Smile and nod like I just told a bad joke—we’re being watched from the balcony.”</p>`
             },
             {
+                status: "none",
                 title: "Quick Reference — Diplomatic Ledger",
                 content: `<table style="width: 100%; border-collapse: collapse; font-size: 12px;"><thead><tr><th style="text-align: left; border-bottom: 1px solid currentColor; padding: 2px 4px;">Term</th><th style="text-align: left; border-bottom: 1px solid currentColor; padding: 2px 4px;">Condition</th></tr></thead><tbody><tr><td style="padding: 2px 4px;"><strong>Safe Passage</strong></td><td style="padding: 2px 4px;">Weapons sheathed until sundown</td></tr><tr><td style="padding: 2px 4px;"><strong>Payment</strong></td><td style="padding: 2px 4px;">Half upfront, half upon delivery</td></tr></tbody></table>`
             }
         ],
         "Atmospheric & Visual Handouts": [
             {
+                status: "none",
                 title: "Framed Clue — Weathered Parchment",
                 content: `<div style="border: 1px dashed #8a7356; padding: 8px; background: rgba(180, 155, 115, 0.12); font-family: Georgia, serif;"><p style="margin: 0 0 4px 0; text-transform: uppercase; letter-spacing: 1px; font-size: 11px;"><strong>Recovered Note</strong></p><p style="margin: 0;"><em>“Meet where the old bell tower casts its shadow at dusk. Come alone.”</em></p></div>`
             },
             {
+                status: "none",
                 title: "Centered Scene Card — Dramatic Cue",
                 content: `<div style="text-align: center; padding: 6px 0;"><hr><p style="margin: 4px 0; font-variant: small-caps; letter-spacing: 1.5px;"><strong>— A Sudden Silence Falls Over the Room —</strong></p><hr></div>`
             },
             {
+                status: "none",
                 title: "Styled Image Frame — Sepia Portrait",
                 content: `<figure style="margin: 0; text-align: center;"><img src="icons/svg/mystery-man.svg" alt="Character portrait" style="max-width: 140px; border: 2px solid #6e5a41; border-radius: 4px; filter: sepia(0.55) contrast(1.08);"><figcaption style="font-size: 11px; opacity: 0.8; margin-top: 4px;"><em>“Have you seen this person?”</em></figcaption></figure>`
             }
@@ -208,6 +237,12 @@ const CONFIG = {
 
 const macroDoc = this;
 const { flagScope: FLAG_SCOPE, flagKey: FLAG_KEY, legacyMacroFlagKey, exportFilenamePrefix } = CONFIG.storage;
+const VALID_STATUS_KEYS = new Set(Object.keys(CONFIG.statuses));
+
+const normalizeStatus = (val) => {
+    const key = String(val ?? "").trim().toLowerCase().replace(/[^a-z]/g, "");
+    return VALID_STATUS_KEYS.has(key) ? key : "none";
+};
 
 const fmt = (str, vars = {}) =>
     String(str ?? "").replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined ? vars[k] : `{${k}}`));
@@ -275,7 +310,7 @@ const toHtml = val => {
 };
 
 /**
- * Normalizes entries into { id, title, content, created, modified, parents }.
+ * Normalizes entries into { id, title, status, content, created, modified, parents }.
  */
 const normalizeData = raw => {
     const source = raw?.snippets && typeof raw.snippets === "object" && !Array.isArray(raw.snippets)
@@ -303,6 +338,7 @@ const normalizeData = raw => {
                     return {
                         id,
                         title: deriveTitle(entry),
+                        status: "none",
                         content: entry,
                         created: nowIso,
                         modified: nowIso,
@@ -322,14 +358,15 @@ const normalizeData = raw => {
                 }
                 seenIds.add(id);
 
-                if (!entry.created || !entry.modified || !Array.isArray(entry.parents)) migrated = true;
+                if (!entry.status || !entry.created || !entry.modified || !Array.isArray(entry.parents)) migrated = true;
+                const status = normalizeStatus(entry.status);
                 const created = normalizeIsoDate(entry.created, nowIso);
                 const modified = normalizeIsoDate(entry.modified, created);
                 const parents = Array.isArray(entry.parents)
                     ? Array.from(new Set(entry.parents.map(p => String(p ?? "").trim()).filter(p => p && p !== id)))
                     : [];
 
-                return { id, title, content, created, modified, parents };
+                return { id, title, status, content, created, modified, parents };
             })
             .filter(Boolean);
 
@@ -361,7 +398,7 @@ let snippets = rawSaved;
  * Graph helper utilities for 1-level-up / 1-level-down dependency inspection & cycle prevention.
  */
 const buildIndex = () => {
-    const byId = new Map();       // id -> { cat, idx, entry }
+    const byId = new Map();         // id -> { cat, idx, entry }
     const childrenById = new Map(); // parentId -> Array<{ cat, idx, entry }>
 
     for (const [cat, items] of Object.entries(snippets)) {
@@ -374,7 +411,6 @@ const buildIndex = () => {
     for (const [cat, items] of Object.entries(snippets)) {
         items.forEach((entry, idx) => {
             if (!Array.isArray(entry.parents)) entry.parents = [];
-            // Prune dangling parent references automatically
             entry.parents = entry.parents.filter(pid => pid !== entry.id && byId.has(pid));
             for (const pid of entry.parents) {
                 childrenById.get(pid)?.push({ cat, idx, entry });
@@ -385,7 +421,6 @@ const buildIndex = () => {
     return { byId, childrenById };
 };
 
-// Returns true if `candidateAncestorId` is already upstream of `nodeId` (prevents A -> ... -> B -> A)
 const isAncestorOf = (candidateAncestorId, nodeId, byId) => {
     if (candidateAncestorId === nodeId) return true;
     const visited = new Set();
@@ -399,6 +434,60 @@ const isAncestorOf = (candidateAncestorId, nodeId, byId) => {
         for (const p of parents) stack.push(p);
     }
     return false;
+};
+
+/**
+ * Builds the ChatMessage HTML, including a status header and compact dependency footer when applicable.
+ */
+const buildChatHtml = ({ bodyHtml, title, statusKey, entryId }) => {
+    const normStatus = normalizeStatus(statusKey);
+    const statusDef = CONFIG.statuses[normStatus] ?? CONFIG.statuses.none;
+
+    let parentNodes = [];
+    let childNodes = [];
+    if (entryId) {
+        const { byId, childrenById } = buildIndex();
+        const node = byId.get(entryId);
+        if (node) {
+            parentNodes = (node.entry.parents ?? []).map(pid => byId.get(pid)).filter(Boolean);
+            childNodes = childrenById.get(entryId) ?? [];
+        }
+    }
+
+    const hasStatus = normStatus !== "none";
+    const hasDeps = parentNodes.length > 0 || childNodes.length > 0;
+
+    if (!hasStatus && !hasDeps) return bodyHtml;
+
+    const headerHtml = hasStatus
+        ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-bottom:4px;margin-bottom:5px;border-bottom:1px solid rgba(128,128,128,0.28);">
+             <strong style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeAttr(title || deriveTitle(bodyHtml))}</strong>
+             <span style="flex:0 0 auto;font-size:10px;font-weight:bold;padding:1px 6px;border-radius:3px;color:${statusDef.color};background:${statusDef.bg};border:1px solid ${statusDef.color};text-transform:uppercase;letter-spacing:0.4px;">${escapeAttr(statusDef.label)}</span>
+           </div>`
+        : "";
+
+    const formatDepItem = (depNode) => {
+        const st = normalizeStatus(depNode.entry.status);
+        const stMeta = CONFIG.statuses[st];
+        const stTag = st !== "none"
+            ? ` <span style="color:${stMeta.color};font-weight:bold;">[${escapeAttr(stMeta.label)}]</span>`
+            : "";
+        return `${escapeAttr(depNode.entry.title)}${stTag}`;
+    };
+
+    let footerHtml = "";
+    if (hasDeps) {
+        const lines = [];
+        if (parentNodes.length) {
+            lines.push(`<div><strong>↑ ${escapeAttr(CONFIG.labels.chatPredecessorsLabel)}</strong> ${parentNodes.map(formatDepItem).join(" • ")}</div>`);
+        }
+        if (childNodes.length) {
+            lines.push(`<div><strong>↓ ${escapeAttr(CONFIG.labels.chatDependentsLabel)}</strong> ${childNodes.map(formatDepItem).join(" • ")}</div>`);
+        }
+        footerHtml = `<div style="margin-top:6px;padding-top:4px;border-top:1px dashed rgba(128,128,128,0.35);font-size:10px;line-height:1.35;opacity:0.85;">${lines.join("")}</div>`;
+    }
+
+    return `${headerHtml}${bodyHtml}${footerHtml}`;
 };
 
 const getActiveSpeaker = () => {
@@ -421,7 +510,7 @@ let dragState = null;
 
 // Inline styles only — DialogV2 sanitizes out <style> tags
 const S = {
-    wrap: "display:grid;grid-template-columns:345px 1fr;gap:12px;height:660px;overflow:hidden;",
+    wrap: "display:grid;grid-template-columns:355px 1fr;gap:12px;height:660px;overflow:hidden;",
     left: "display:grid;grid-template-rows:auto auto 1fr;gap:6px;border-right:1px solid var(--color-border-light-tertiary);padding-right:10px;height:100%;min-height:0;overflow:hidden;",
     filterRow: "display:flex;gap:4px;",
     sortRow: "display:flex;gap:6px;align-items:center;font-size:11px;",
@@ -431,6 +520,7 @@ const S = {
     itemBase: "display:flex;align-items:center;gap:5px;padding:5px 8px;font-size:12px;cursor:pointer;border-top:1px solid rgba(255,255,255,0.06);",
     itemActive: "background:rgba(255,140,0,0.22);box-shadow:inset 3px 0 0 var(--color-border-highlight);",
     grip: "cursor:grab;opacity:0.55;flex:0 0 auto;",
+    statusDot: "width:7px;height:7px;border-radius:50%;flex:0 0 auto;",
     text: "flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
     relBadge: "font-size:10px;opacity:0.7;background:rgba(255,255,255,0.08);padding:0 4px;border-radius:3px;flex:0 0 auto;",
     delMini: "opacity:0.5;cursor:pointer;flex:0 0 auto;padding:0 2px;",
@@ -442,7 +532,7 @@ const S = {
     dropHeader: "font-size:10px;font-weight:bold;opacity:0.75;display:flex;align-items:center;gap:4px;",
     chipWrap: "display:flex;flex-wrap:wrap;gap:4px;align-items:center;",
     chip: "display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:1px 6px;border-radius:3px;background:rgba(255,255,255,0.1);border:1px solid rgba(255,255,255,0.14);max-width:100%;cursor:pointer;",
-    chipText: "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px;",
+    chipText: "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:165px;",
     chipUnlink: "opacity:0.65;cursor:pointer;padding-left:2px;",
     topBtn: "flex:0 0 auto;width:auto;font-size:11px;padding:2px 7px;",
     editorBox: "min-height:0;width:100%;border:1px solid var(--color-border-light-tertiary);border-radius:4px;padding:6px;overflow-y:auto;word-break:break-word;display:flex;flex-direction:column;"
@@ -452,6 +542,10 @@ const savedToBadge = fmt(CONFIG.labels.savedToUser, { user: game.user.name });
 
 const sortOptionsHtml = Object.entries(CONFIG.labels.sortOptions)
     .map(([val, label]) => `<option value="${escapeAttr(val)}">${escapeAttr(label)}</option>`)
+    .join("");
+
+const statusOptionsHtml = Object.entries(CONFIG.statuses)
+    .map(([val, def]) => `<option value="${escapeAttr(val)}">${escapeAttr(def.label)}</option>`)
     .join("");
 
 const content = `
@@ -491,6 +585,8 @@ const content = `
       <label style="font-size:12px;width:68px;flex:0 0 auto;"><strong>${escapeAttr(CONFIG.labels.categoryLabel)}</strong></label>
       <select id="ccs-cat-sel" style="flex:1;min-width:0;"></select>
       <input id="ccs-cat-new" type="text" placeholder="${escapeAttr(CONFIG.labels.newCategoryPlaceholder)}" style="flex:1;min-width:0;display:none;" />
+      <label for="ccs-status-sel" style="font-size:12px;flex:0 0 auto;margin-left:4px;"><strong>${escapeAttr(CONFIG.labels.statusLabel)}</strong></label>
+      <select id="ccs-status-sel" style="width:125px;flex:0 0 auto;">${statusOptionsHtml}</select>
     </div>
 
     <div style="${S.controls}">
@@ -567,6 +663,7 @@ await foundry.applications.api.DialogV2.wait({
         const sortSel = el.querySelector("#ccs-sort-sel");
         const catSel = el.querySelector("#ccs-cat-sel");
         const catNew = el.querySelector("#ccs-cat-new");
+        const statusSel = el.querySelector("#ccs-status-sel");
         const titleInp = el.querySelector("#ccs-title-inp");
         const createdValEl = el.querySelector("#ccs-created-val");
         const modifiedValEl = el.querySelector("#ccs-modified-val");
@@ -608,7 +705,7 @@ await foundry.applications.api.DialogV2.wait({
         };
 
         const persist = async (msg, fullReplace = false) => {
-            buildIndex(); // Prunes any dangling parent IDs before saving
+            buildIndex();
             for (const [k, v] of Object.entries(snippets)) {
                 if (!v.length) delete snippets[k];
             }
@@ -651,10 +748,17 @@ await foundry.applications.api.DialogV2.wait({
             const childNodes = childrenById.get(entry.id) ?? [];
 
             const makeChip = (node, onUnlink) => {
+                const st = normalizeStatus(node.entry.status);
+                const stDef = CONFIG.statuses[st];
+                const dotHtml = st !== "none"
+                    ? `<span style="${S.statusDot}background:${stDef.color};" title="${escapeAttr(stDef.label)}"></span>`
+                    : "";
+
                 const chip = document.createElement("span");
                 chip.style.cssText = S.chip;
-                chip.title = `${node.entry.title} (${node.cat}) — ${CONFIG.labels.jumpTooltip}`;
+                chip.title = `${node.entry.title} [${stDef.label}] (${node.cat}) — ${CONFIG.labels.jumpTooltip}`;
                 chip.innerHTML = `
+                    ${dotHtml}
                     <span style="${S.chipText}">${escapeAttr(node.entry.title)}</span>
                     <i class="${escapeAttr(CONFIG.icons.miniDelete)}" data-unlink="1" style="${S.chipUnlink}" title="${escapeAttr(CONFIG.labels.unlinkTooltip)}"></i>
                 `;
@@ -703,6 +807,7 @@ await foundry.applications.api.DialogV2.wait({
             selected = { cat, idx };
             const entry = snippets[cat]?.[idx] ?? null;
             titleInp.value = entry?.title ?? "";
+            statusSel.value = normalizeStatus(entry?.status);
             setMetadataDisplay(entry);
             renderRelations(entry);
             setEditorHtml(entry?.content ?? "");
@@ -736,6 +841,7 @@ await foundry.applications.api.DialogV2.wait({
                 if (selected.idx === idx) {
                     selected = { cat: "", idx: -1 };
                     titleInp.value = "";
+                    statusSel.value = "none";
                     setMetadataDisplay(null);
                     renderRelations(null);
                     setEditorHtml("");
@@ -780,16 +886,23 @@ await foundry.applications.api.DialogV2.wait({
                 if (activeFilter !== "__all__" && activeFilter !== cat) continue;
 
                 const filtered = entries
-                    .map((entry, idx) => ({
-                        entry,
-                        idx,
-                        title: entry.title || deriveTitle(entry.content),
-                        plain: stripHtml(entry.content)
-                    }))
+                    .map((entry, idx) => {
+                        const stKey = normalizeStatus(entry.status);
+                        const stLabel = CONFIG.statuses[stKey]?.label ?? "";
+                        return {
+                            entry,
+                            idx,
+                            title: entry.title || deriveTitle(entry.content),
+                            plain: stripHtml(entry.content),
+                            stKey,
+                            stLabel
+                        };
+                    })
                     .filter(item =>
                         !query ||
                         item.title.toLowerCase().includes(query) ||
                         item.plain.toLowerCase().includes(query) ||
+                        item.stLabel.toLowerCase().includes(query) ||
                         cat.toLowerCase().includes(query)
                     );
 
@@ -813,39 +926,47 @@ await foundry.applications.api.DialogV2.wait({
                     e.preventDefault();
                     hdr.style.outline = "";
                     if (!dragState) return;
+                    const sourceCatEmpty = dragState.cat !== cat && snippets[dragState.cat].length === 1;
                     const [moved] = snippets[dragState.cat].splice(dragState.idx, 1);
                     snippets[cat].push(moved);
                     selected = { cat, idx: snippets[cat].length - 1 };
                     dragState = null;
-                    await persist(null, true);
+                    await persist(null, sourceCatEmpty);
                     syncCategoryDropdowns();
                     renderList();
                 });
                 group.appendChild(hdr);
 
-                for (const { entry, idx, title, plain } of matching) {
+                for (const { entry, idx, title, plain, stKey, stLabel } of matching) {
                     const isActive = selected.cat === cat && selected.idx === idx;
                     const pCount = entry.parents?.length ?? 0;
                     const cCount = childrenById.get(entry.id)?.length ?? 0;
+                    const stDef = CONFIG.statuses[stKey];
+
+                    const dotHtml = stKey !== "none"
+                        ? `<span style="${S.statusDot}background:${stDef.color};" title="Status: ${escapeAttr(stLabel)}"></span>`
+                        : "";
 
                     const badges = [
                         pCount ? `<span style="${S.relBadge}" title="${pCount} predecessor(s)">↑${pCount}</span>` : "",
                         cCount ? `<span style="${S.relBadge}" title="${cCount} sub-entry/ies">↓${cCount}</span>` : ""
                     ].join("");
 
-                    const dateInfo = `Created: ${formatDisplayDate(entry.created)} | Modified: ${formatDisplayDate(entry.modified)}`;
+                    const statusLine = stKey !== "none" ? `Status: ${stLabel} | ` : "";
+                    const dateInfo = `${statusLine}Created: ${formatDisplayDate(entry.created)} | Modified: ${formatDisplayDate(entry.modified)}`;
                     const tooltip = plain && plain !== title
                         ? `${title}\n${dateInfo}\n\n${plain}`
                         : `${title}\n${dateInfo}`;
 
                     const row = document.createElement("div");
-                    row.draggable = true; // Always draggable so entries can be dropped into Predecessors/Dependents
+                    row.draggable = true;
                     row.style.cssText = S.itemBase + (isActive ? S.itemActive : "");
                     const gripStyle = isManualSort ? S.grip : `${S.grip}opacity:0.35;`;
                     const gripTitle = isManualSort ? CONFIG.tooltips.dragGrip : CONFIG.labels.dragLinkOnlyHint;
 
                     row.innerHTML = `
                         <i class="${escapeAttr(CONFIG.icons.dragGrip)}" style="${gripStyle}" title="${escapeAttr(gripTitle)}"></i>
+                        ${dotHtml}
                         <span style="${S.text}" title="${escapeAttr(tooltip)}">${escapeAttr(title)}</span>
                         ${badges}
                         <i class="${escapeAttr(CONFIG.icons.miniDelete)}" data-del="1" style="${S.delMini}" title="${escapeAttr(CONFIG.tooltips.miniDelete)}"></i>
@@ -921,7 +1042,6 @@ await foundry.applications.api.DialogV2.wait({
             }
         };
 
-        // Wire up Predecessors (Parents) & Dependents (Sub-entries) drop zones
         const bindRelationDropZone = (zoneEl, mode) => {
             zoneEl.addEventListener("dragover", e => {
                 e.preventDefault();
@@ -956,7 +1076,6 @@ await foundry.applications.api.DialogV2.wait({
                 const { byId } = buildIndex();
 
                 if (mode === "parents") {
-                    // Dragged entry becomes parent of currentEntry
                     if ((currentEntry.parents ?? []).includes(draggedNode.id)) {
                         return ui.notifications.info(CONFIG.notifications.alreadyLinked);
                     }
@@ -965,7 +1084,6 @@ await foundry.applications.api.DialogV2.wait({
                     }
                     currentEntry.parents = [...(currentEntry.parents ?? []), draggedNode.id];
                 } else {
-                    // CurrentEntry becomes parent of draggedNode (draggedNode is sub-entry)
                     if ((draggedNode.parents ?? []).includes(currentEntry.id)) {
                         return ui.notifications.info(CONFIG.notifications.alreadyLinked);
                     }
@@ -1004,10 +1122,22 @@ await foundry.applications.api.DialogV2.wait({
         talkBtn.addEventListener("click", async () => {
             const htmlVal = getEditorHtml();
             if (!hasPayload(htmlVal)) return ui.notifications.warn(CONFIG.notifications.emptySpeak);
+
+            const currentEntry = (selected.cat && selected.idx >= 0)
+                ? snippets[selected.cat]?.[selected.idx]
+                : null;
+
+            const finalHtml = buildChatHtml({
+                bodyHtml: htmlVal,
+                title: titleInp.value.trim() || currentEntry?.title || deriveTitle(htmlVal),
+                statusKey: statusSel.value,
+                entryId: currentEntry?.id ?? null
+            });
+
             const { speaker } = getActiveSpeaker();
             await ChatMessage.create({
                 speaker,
-                content: htmlVal,
+                content: finalHtml,
                 style: CONST.CHAT_MESSAGE_STYLES.IC
             });
         });
@@ -1020,6 +1150,7 @@ await foundry.applications.api.DialogV2.wait({
 
             const titleVal = titleInp.value.trim() || deriveTitle(htmlVal);
             titleInp.value = titleVal;
+            const statusVal = normalizeStatus(statusSel.value);
             const nowIso = new Date().toISOString();
 
             const existing = (selected.cat && selected.idx >= 0)
@@ -1029,6 +1160,7 @@ await foundry.applications.api.DialogV2.wait({
             const updatedEntry = {
                 id: existing?.id || generateId(),
                 title: titleVal,
+                status: statusVal,
                 content: htmlVal,
                 created: existing?.created || nowIso,
                 modified: nowIso,
@@ -1068,11 +1200,13 @@ await foundry.applications.api.DialogV2.wait({
 
             const titleVal = titleInp.value.trim() || deriveTitle(htmlVal);
             titleInp.value = titleVal;
+            const statusVal = normalizeStatus(statusSel.value);
             const nowIso = new Date().toISOString();
 
             const newEntry = {
                 id: generateId(),
                 title: titleVal,
+                status: statusVal,
                 content: htmlVal,
                 created: nowIso,
                 modified: nowIso,
@@ -1104,7 +1238,7 @@ await foundry.applications.api.DialogV2.wait({
             const filename = `${exportFilenamePrefix}-${safeUser}-${dateStr}.json`;
             const payload = {
                 format: "foundry-character-snippets",
-                version: 3,
+                version: 4,
                 exportedAt: new Date().toISOString(),
                 exportedBy: game.user.name,
                 snippets
@@ -1201,6 +1335,7 @@ await foundry.applications.api.DialogV2.wait({
                                 const existingMod = Date.parse(match.item.modified ?? "") || 0;
                                 const parentsChanged = JSON.stringify(incomingItem.parents ?? []) !== JSON.stringify(match.item.parents ?? []);
                                 const hasChanged = incomingItem.title !== match.item.title
+                                    || incomingItem.status !== match.item.status
                                     || incomingItem.content !== match.item.content
                                     || cat !== match.cat
                                     || parentsChanged;
@@ -1254,6 +1389,7 @@ await foundry.applications.api.DialogV2.wait({
                     } else {
                         selected = { cat: "", idx: -1 };
                         titleInp.value = "";
+                        statusSel.value = "none";
                         setMetadataDisplay(null);
                         renderRelations(null);
                         setEditorHtml("");
@@ -1280,6 +1416,7 @@ await foundry.applications.api.DialogV2.wait({
                 } else {
                     selected = { cat: "", idx: -1 };
                     titleInp.value = "";
+                    statusSel.value = "none";
                     setMetadataDisplay(null);
                     renderRelations(null);
                     setEditorHtml("");
@@ -1289,6 +1426,7 @@ await foundry.applications.api.DialogV2.wait({
         });
 
         titleInp.value = firstEntry?.title ?? "";
+        statusSel.value = normalizeStatus(firstEntry?.status);
         setMetadataDisplay(firstEntry);
         renderRelations(firstEntry);
         setEditorHtml(firstEntry?.content ?? "");
