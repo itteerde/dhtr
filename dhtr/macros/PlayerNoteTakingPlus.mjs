@@ -36,6 +36,8 @@ const CONFIG = {
         sortLabel: "Sort:",
         sortOptions: {
             manual: "Manual Order",
+            alphaAsc: "Alphabetical (A → Z)",
+            alphaDesc: "Alphabetical (Z → A)",
             modifiedDesc: "Modified (Newest)",
             modifiedAsc: "Modified (Oldest / Untouched)",
             createdDesc: "Created (Newest)",
@@ -865,6 +867,8 @@ await foundry.applications.api.DialogV2.wait({
                 return Number.isNaN(t) ? 0 : t;
             };
             copy.sort((a, b) => {
+                if (sortMode === "alphaAsc") return a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" });
+                if (sortMode === "alphaDesc") return b.title.localeCompare(a.title, undefined, { numeric: true, sensitivity: "base" });
                 if (sortMode === "modifiedDesc") return toMs(b.entry.modified) - toMs(a.entry.modified);
                 if (sortMode === "modifiedAsc") return toMs(a.entry.modified) - toMs(b.entry.modified);
                 if (sortMode === "createdDesc") return toMs(b.entry.created) - toMs(a.entry.created);
