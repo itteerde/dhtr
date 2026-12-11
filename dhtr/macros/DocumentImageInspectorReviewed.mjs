@@ -13,6 +13,8 @@
  *  - Embedded documents are no longer scanned twice
  *  - Lazy loader no longer stalls; stale async results can't overwrite newer ones
  *  - Auto-open scan is not written to history; history stores UUIDs (fresh data), capped popout snapshots
+ * 
+ * suggested icon: icons/tools/scribal/magnifying-glass.webp
  */
 
 const CONFIG = {

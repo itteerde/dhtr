@@ -13,6 +13,8 @@
  *  - "Deduct from Treasury" stays disabled until the report is sent to chat, and
  *    resets if any value, roster entry, order, or live treasury changes beforehand.
  *  - Posts a short vamp-style confirmation message to chat upon deduction.
+ * 
+ * suggested icon: icons/commodities/currency/coins-assorted-mix-copper.webp
  */
 
 const CONFIG = {

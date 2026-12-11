@@ -12,6 +12,8 @@
  *  - Inert HTML parsing (DOMParser), cached plain text, debounced search, pure buildIndex()
  *  - Singleton dialog guard (two windows can no longer clobber each other)
  *  - Category-name sanitising (dots, "-=", "==", "__proto__"), canvas guard, Firefox drag fix
+ * 
+ * suggested icon: icons/sundries/books/book-open-brown.webp
  */
 
 // Singleton guard: a second window would hold a separate in-memory copy and overwrite the first.

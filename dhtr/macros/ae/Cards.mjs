@@ -1,9 +1,13 @@
+/**
+ * suggested icon: icons/sundries/gaming/playing-cards.webp
+ */
+
 const SIGNALS = {
-    xcard: { title: "X-CARD — IMMEDIATE STOP", desc: "Please rewind, fade to black, or skip the current content immediately. No explanation needed.", bg: "#4a1010", border: "#e74c3c", icon: "fa-solid fa-hand" },
-    yellow: { title: "YELLOW — TREAD CAREFULLY", desc: "Approaching a sensitive boundary. Please slow down, soften the framing, or check in before escalating.", bg: "#4a3508", border: "#f39c12", icon: "fa-solid fa-triangle-exclamation" },
-    rules: { title: "PAUSE — RULES / CLARIFICATION", desc: "Quick pause requested to clarify a rule, spotlight timing, or scene detail.", bg: "#102a43", border: "#3498db", icon: "fa-solid fa-scale-balanced" },
-    afk: { title: "PAUSE — QUICK AFK / BIO BREAK", desc: "Stepping away from the keyboard for a couple of minutes.", bg: "#133b3a", border: "#1abc9c", icon: "fa-solid fa-mug-hot" },
-    pacing: { title: "PACING — RECAP / SPOTLIGHT CHECK", desc: "Requesting a quick recap of the scene or a chance to jump into the spotlight.", bg: "#3b2f10", border: "#d4ac0d", icon: "fa-solid fa-compass" }
+  xcard: { title: "X-CARD — IMMEDIATE STOP", desc: "Please rewind, fade to black, or skip the current content immediately. No explanation needed.", bg: "#4a1010", border: "#e74c3c", icon: "fa-solid fa-hand" },
+  yellow: { title: "YELLOW — TREAD CAREFULLY", desc: "Approaching a sensitive boundary. Please slow down, soften the framing, or check in before escalating.", bg: "#4a3508", border: "#f39c12", icon: "fa-solid fa-triangle-exclamation" },
+  rules: { title: "PAUSE — RULES / CLARIFICATION", desc: "Quick pause requested to clarify a rule, spotlight timing, or scene detail.", bg: "#102a43", border: "#3498db", icon: "fa-solid fa-scale-balanced" },
+  afk: { title: "PAUSE — QUICK AFK / BIO BREAK", desc: "Stepping away from the keyboard for a couple of minutes.", bg: "#133b3a", border: "#1abc9c", icon: "fa-solid fa-mug-hot" },
+  pacing: { title: "PACING — RECAP / SPOTLIGHT CHECK", desc: "Requesting a quick recap of the scene or a chance to jump into the spotlight.", bg: "#3b2f10", border: "#d4ac0d", icon: "fa-solid fa-compass" }
 };
 
 const ALERT_SOUND = "modules/dhtr/sounds/turn.ogg";
@@ -11,10 +15,10 @@ const ALERT_SOUND = "modules/dhtr/sounds/turn.ogg";
 let selectedKey = "rules";
 
 const buildCardHtml = (key, note) => {
-    const s = SIGNALS[key];
-    if (!s) return "";
-    const safeNote = note.trim().replace(/\n/g, "<br>");
-    return `
+  const s = SIGNALS[key];
+  if (!s) return "";
+  const safeNote = note.trim().replace(/\n/g, "<br>");
+  return `
   <div style="background:${s.bg};color:#f8f9fa;border-left:5px solid ${s.border};border-radius:4px;padding:10px 12px;box-shadow:0 2px 6px rgba(0,0,0,0.4);">
     <div style="font-weight:bold;font-size:1.05em;color:${s.border};margin-bottom:4px;">
       <i class="${s.icon}"></i> ${s.title}
@@ -57,75 +61,75 @@ const content = `
 </div>`;
 
 await foundry.applications.api.DialogV2.wait({
-    window: { title: "Whisper Table Signal to GM", icon: "fa-solid fa-hand" },
-    content,
-    render: (ev, dlg) => {
-        const el = dlg.element;
-        const noteEl = el.querySelector("#sig-note");
-        const soundEl = el.querySelector("#sig-sound");
-        const previewEl = el.querySelector("#sig-preview");
-        const btns = el.querySelectorAll("#sig-btns button");
+  window: { title: "Whisper Table Signal to GM", icon: "fa-solid fa-hand" },
+  content,
+  render: (ev, dlg) => {
+    const el = dlg.element;
+    const noteEl = el.querySelector("#sig-note");
+    const soundEl = el.querySelector("#sig-sound");
+    const previewEl = el.querySelector("#sig-preview");
+    const btns = el.querySelectorAll("#sig-btns button");
 
-        const refreshPreview = () => {
-            if (!selectedKey) return;
-            previewEl.style.display = "block";
-            previewEl.style.border = "none";
-            previewEl.style.padding = "0";
-            previewEl.innerHTML = buildCardHtml(selectedKey, noteEl.value);
-        };
+    const refreshPreview = () => {
+      if (!selectedKey) return;
+      previewEl.style.display = "block";
+      previewEl.style.border = "none";
+      previewEl.style.padding = "0";
+      previewEl.innerHTML = buildCardHtml(selectedKey, noteEl.value);
+    };
 
-        const selectSignal = (key) => {
-            selectedKey = key;
-            btns.forEach(b => {
-                b.style.outline = b.dataset.sig === key ? `2px solid ${SIGNALS[key].border}` : "none";
-            });
-            soundEl.checked = key !== "afk";
-            refreshPreview();
-        };
+    const selectSignal = (key) => {
+      selectedKey = key;
+      btns.forEach(b => {
+        b.style.outline = b.dataset.sig === key ? `2px solid ${SIGNALS[key].border}` : "none";
+      });
+      soundEl.checked = key !== "afk";
+      refreshPreview();
+    };
 
-        btns.forEach(btn => {
-            btn.addEventListener("click", () => selectSignal(btn.dataset.sig));
-        });
+    btns.forEach(btn => {
+      btn.addEventListener("click", () => selectSignal(btn.dataset.sig));
+    });
 
-        noteEl.addEventListener("input", refreshPreview);
+    noteEl.addEventListener("input", refreshPreview);
 
-        // Initialize default selection ('rules') on render
-        if (selectedKey) selectSignal(selectedKey);
-    },
-    buttons: [
-        {
-            action: "send",
-            label: "Whisper Signal to GM",
-            icon: "fa-solid fa-paper-plane",
-            default: true,
-            callback: async (ev, btn, dlg) => {
-                if (!selectedKey) {
-                    ui.notifications.warn("Please select a signal type before sending.");
-                    return;
-                }
-                const el = dlg.element;
-                const note = el.querySelector("#sig-note").value;
-                const playSound = el.querySelector("#sig-sound").checked;
-                const gmIds = ChatMessage.getWhisperRecipients("GM").map(u => u.id);
-
-                if (!gmIds.length) {
-                    ui.notifications.warn("No GM is currently online to receive the whisper.");
-                }
-
-                const msgData = {
-                    speaker: { alias: game.user.name },
-                    content: buildCardHtml(selectedKey, note),
-                    whisper: gmIds
-                };
-
-                if (playSound) {
-                    msgData.sound = ALERT_SOUND;
-                }
-
-                await ChatMessage.create(msgData);
-                ui.notifications.info("Private signal whispered to the GM.");
-            }
+    // Initialize default selection ('rules') on render
+    if (selectedKey) selectSignal(selectedKey);
+  },
+  buttons: [
+    {
+      action: "send",
+      label: "Whisper Signal to GM",
+      icon: "fa-solid fa-paper-plane",
+      default: true,
+      callback: async (ev, btn, dlg) => {
+        if (!selectedKey) {
+          ui.notifications.warn("Please select a signal type before sending.");
+          return;
         }
-    ],
-    rejectClose: false
+        const el = dlg.element;
+        const note = el.querySelector("#sig-note").value;
+        const playSound = el.querySelector("#sig-sound").checked;
+        const gmIds = ChatMessage.getWhisperRecipients("GM").map(u => u.id);
+
+        if (!gmIds.length) {
+          ui.notifications.warn("No GM is currently online to receive the whisper.");
+        }
+
+        const msgData = {
+          speaker: { alias: game.user.name },
+          content: buildCardHtml(selectedKey, note),
+          whisper: gmIds
+        };
+
+        if (playSound) {
+          msgData.sound = ALERT_SOUND;
+        }
+
+        await ChatMessage.create(msgData);
+        ui.notifications.info("Private signal whispered to the GM.");
+      }
+    }
+  ],
+  rejectClose: false
 });
