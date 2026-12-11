@@ -1,15 +1,26 @@
 /**
  * Document Image Inspector (Foundry VTT v14)
- * Resolves any document UUID, selected/targeted tokens, or open ImagePopout windows,
- * displays images in a 6x6 thumbnail grid with lazy loading above 3 pages,
+ * Resolves any document UUID(s), selected/targeted tokens, or open ImagePopout windows,
+ * displays images/videos in a 6x6 thumbnail grid with lazy loading above 3 pages,
  * and maintains a persistent per-user history of the last 50 inspections.
+ *
+ * PATCHED:
+ *  - Selected/targeted tokens: ALL of them, inspected as Token document (texture, ring, delta overrides)
+ *    AND their actor; works for unlinked tokens and tokens without an actor
+ *  - Several UUIDs at once (space/comma/newline separated, @UUID links allowed)
+ *  - Video tokens (webm/mp4/m4v) are found and shown
+ *  - Inert HTML parsing (no image loads / handlers while scanning), cheap pre-checks before regex/HTML work
+ *  - Embedded documents are no longer scanned twice
+ *  - Lazy loader no longer stalls; stale async results can't overwrite newer ones
+ *  - Auto-open scan is not written to history; history stores UUIDs (fresh data), capped popout snapshots
  */
 
 const CONFIG = {
     storage: {
         flagScope: "world",
         historyFlagKey: "imageInspectorHistory",
-        maxHistory: 50
+        maxHistory: 50,
+        maxSnapshotImages: 300
     },
     window: {
         title: "Document Image Inspector",
@@ -22,17 +33,25 @@ const CONFIG = {
         rowsPerPage: 6,          // 6 x 6 = 36 thumbnails per page
         eagerPages: 3            // > 3 pages (108+ images) triggers lazy loading on scroll
     },
+    chat: {
+        videoAutoplay: true      // muted + loop, so animated tokens play when posted to chat
+    },
+    scan: {
+        includeFlags: true,      // module data (e.g. Tokenizer sources) lives in flags
+        maxDepth: 16
+    },
     imageExtensions: ["webp", "png", "jpg", "jpeg", "gif", "svg", "avif", "bmp", "tiff"],
+    videoExtensions: ["webm", "mp4", "m4v"],
     labels: {
-        uuidPlaceholder: "Paste Document UUID (e.g. JournalEntry.abc123, Actor.xyz789, Compendium.pack.Item.id)...",
+        uuidPlaceholder: "Paste one or more UUIDs (e.g. JournalEntry.abc123 Actor.xyz789 Compendium.pack.Item.id)...",
         scanButton: "Inspect",
-        inspectSelectedToken: "Selected Token",
-        inspectTargetedToken: "Targeted Token",
+        inspectSelectedToken: "Selected Token(s)",
+        inspectTargetedToken: "Targeted Token(s)",
         inspectPopouts: "Open Popouts",
         historyDefaultOption: "History (0)...",
         historyOptionPrefix: "History ({count})...",
         clearHistoryTooltip: "Clear inspection history",
-        emptyPrompt: "Paste a Foundry VTT Document UUID above, or grab images from <strong>Selected Token</strong>, <strong>Targeted Token</strong>, or <strong>Open Popouts</strong>.",
+        emptyPrompt: "Paste a Foundry VTT Document UUID above, or grab images from <strong>Selected Token(s)</strong>, <strong>Targeted Token(s)</strong>, or <strong>Open Popouts</strong>.",
         noImagesFound: "No image references were found inside <strong>{name}</strong> ({type}).",
         summary: "<strong>{name}</strong> <span style=\"opacity:0.7;\">({type})</span> — <strong>{total}</strong> unique image(s) found",
         lazyStatus: "Showing {shown} of {total} (scroll down to load more)",
@@ -58,20 +77,27 @@ const CONFIG = {
     },
     notifications: {
         missingUuid: "Please enter or paste a Document UUID.",
-        notFound: "Could not resolve any document for UUID: {uuid}",
+        notFound: "Could not resolve any document for: {uuid}",
+        partialNotFound: "Could not resolve {count} UUID(s), skipped: {uuid}",
         noTokenSelected: "No token is currently selected on the canvas.",
         noTokenTargeted: "No token is currently targeted on the canvas.",
         noOpenPopouts: "No open Image Popout windows found.",
         copied: "Copied path: {src}",
+        copyFailed: "Could not access the clipboard.",
         postedToChat: "Posted image to chat.",
-        historyCleared: "Inspection history cleared."
+        historyCleared: "Inspection history cleared.",
+        historySaveFailed: "Could not save the inspection history."
     }
 };
 
 const PAGE_SIZE = CONFIG.grid.columns * CONFIG.grid.rowsPerPage; // 36
 const EAGER_LIMIT = PAGE_SIZE * CONFIG.grid.eagerPages;         // 108
-const IMG_EXT_REGEX = new RegExp(`\\.(?:${CONFIG.imageExtensions.join("|")})(?:[?#][^"'\\s)]*)?$`, "i");
-const URL_IN_TEXT_REGEX = /(?:https?:\/\/|\/)?[^\s"'<>()&]+?\.(?:webp|png|jpg|jpeg|gif|svg|avif|bmp|tiff)(?:[?#][^\s"'<>()&]*)?/gi;
+const ALL_EXT = [...CONFIG.imageExtensions, ...CONFIG.videoExtensions];
+const EXT_ALT = ALL_EXT.join("|");
+const IMG_EXT_REGEX = new RegExp(`\\.(?:${EXT_ALT})(?:[?#][^"'\\s)]*)?$`, "i");
+const VIDEO_EXT_REGEX = new RegExp(`\\.(?:${CONFIG.videoExtensions.join("|")})(?:[?#].*)?$`, "i");
+const HAS_EXT_REGEX = new RegExp(`\\.(?:${EXT_ALT})`, "i");
+const URL_IN_TEXT_REGEX = new RegExp(`(?:https?:\\/\\/|\\/)?[^\\s"'<>()]+?\\.(?:${EXT_ALT})(?:[?#][^\\s"'<>()]*)?`, "gi");
 
 const fmt = (str, vars = {}) =>
     String(str ?? "").replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined ? vars[k] : `{${k}}`));
@@ -79,137 +105,196 @@ const fmt = (str, vars = {}) =>
 const escapeAttr = str =>
     String(str ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+const isVideoSrc = (src) => VIDEO_EXT_REGEX.test(String(src ?? ""));
+
+// data: URIs must never end up as "file names", titles or tooltips.
+const displayName = (src) => {
+    const s = String(src ?? "");
+    if (s.startsWith("data:")) return `Embedded image (${/^data:([^;,]+)/i.exec(s)?.[1] ?? "data"})`;
+    return s.split("/").pop()?.split("?")[0] || s;
+};
+const truncate = (s, n = 200) => (String(s).length > n ? `${String(s).slice(0, n)}…` : String(s));
+
+const hashString = (s) => {
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+};
+
 const isLikelyImagePath = (val) => {
     if (typeof val !== "string") return false;
     const trimmed = val.trim();
     if (!trimmed || trimmed.length > 2048) return false;
     if (trimmed.startsWith("data:image/")) return true;
+    if (/[<>\n\r]/.test(trimmed)) return false; // prose / markup that merely ends in ".png"
     return IMG_EXT_REGEX.test(trimmed);
 };
 
-// Load persistent per-user history
-const readHistory = () => {
-    const raw = foundry.utils.deepClone(
-        game.user.getFlag(CONFIG.storage.flagScope, CONFIG.storage.historyFlagKey) ?? []
-    );
-    return Array.isArray(raw) ? raw : [];
-};
+// Singleton: avoid two windows racing on the same history flag.
+const existingDlg = globalThis.__diiDialog;
+if (existingDlg?.rendered) {
+    existingDlg.bringToFront?.();
+    return;
+}
 
-let history = readHistory();
+// Load persistent per-user history
+let history = foundry.utils.deepClone(
+    game.user.getFlag(CONFIG.storage.flagScope, CONFIG.storage.historyFlagKey) ?? []
+);
+if (!Array.isArray(history)) history = [];
 
 const saveHistory = async () => {
     history = history.slice(0, CONFIG.storage.maxHistory);
-    await game.user.setFlag(CONFIG.storage.flagScope, CONFIG.storage.historyFlagKey, history);
+    try {
+        await game.user.setFlag(CONFIG.storage.flagScope, CONFIG.storage.historyFlagKey, history);
+    } catch (err) {
+        console.error("Image Inspector | could not save history", err);
+        ui.notifications.warn(CONFIG.notifications.historySaveFailed);
+    }
 };
 
 /**
  * Adds or updates an item at the top of the history list (capped at CONFIG.storage.maxHistory).
  * Item shape:
- * - { kind: "uuid", key: uuid, label: string, docType: string, timestamp: number }
- * - { kind: "popouts", key: string, label: string, docType: string, images: Array<{src, sources}>, timestamp: number }
+ *  - { kind: "uuid", key: "uuid1 uuid2 ...", label, docType, timestamp }
+ *  - { kind: "popouts", key, label, docType, images: Array<{src, sources}>, timestamp }
  */
 const recordHistory = async (entry) => {
-    history = readHistory();
     const idx = history.findIndex(h => h.kind === entry.kind && h.key === entry.key);
     if (idx !== -1) history.splice(idx, 1);
     history.unshift({ ...entry, timestamp: Date.now() });
     await saveHistory();
 };
 
+// Inert parsing: DOMParser documents never load images or run handlers.
+const parseHtml = html => new DOMParser().parseFromString(String(html ?? ""), "text/html").body;
+
 /**
- * Extracts image URLs from an HTML string (<img src>, inline background-image, or plain asset URLs).
+ * Extracts media URLs from an HTML string (<img>, <video>, <source>, inline background-image, plain URLs).
  */
 const extractImagesFromHtml = (html, addImage, sourceLabel) => {
     if (typeof html !== "string" || !html.trim()) return;
-    const tmp = document.createElement("div");
-    tmp.innerHTML = html;
+    const body = parseHtml(html);
 
-    for (const img of tmp.querySelectorAll("img[src]")) {
-        const src = img.getAttribute("src")?.trim();
-        if (src) addImage(src, img.getAttribute("alt")?.trim() || sourceLabel);
+    // Remember what the structured pass found, so the raw-text pass below doesn't re-add the same
+    // URL with an extra generic source label.
+    const structured = new Set();
+    const addStructured = (src, label) => {
+        structured.add(src);
+        addImage(src, label);
+    };
+
+    for (const node of body.querySelectorAll("img[src], video[src], source[src]")) {
+        const src = node.getAttribute("src")?.trim();
+        if (src) addStructured(src, node.getAttribute("alt")?.trim() || sourceLabel);
     }
 
-    for (const el of tmp.querySelectorAll("[style]")) {
-        const bg = el.style?.backgroundImage;
-        if (!bg || bg === "none") continue;
-        const matches = bg.matchAll(/url\((['"]?)(.*?)\1\)/gi);
-        for (const m of matches) {
-            if (m[2]) addImage(m[2].trim(), sourceLabel);
+    for (const el of body.querySelectorAll("[style]")) {
+        // Regex on the attribute instead of CSSOM longhands: those are empty when a shorthand uses var().
+        const styleAttr = el.getAttribute("style") ?? "";
+        for (const m of styleAttr.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) {
+            const url = m[2]?.trim();
+            if (url) addStructured(url, sourceLabel);
         }
     }
 
-    for (const match of html.matchAll(URL_IN_TEXT_REGEX)) {
-        addImage(match[0], sourceLabel);
+    // Raw-markup pass (deliberately NOT textContent): it still finds URLs in attributes the structured
+    // pass doesn't know about (href, data-src, data-tooltip, srcset ...).
+    if (HAS_EXT_REGEX.test(html)) {
+        for (const match of html.matchAll(URL_IN_TEXT_REGEX)) {
+            if (!structured.has(match[0])) addImage(match[0], sourceLabel);
+        }
     }
 };
 
 /**
- * Recursively walks a plain data object and embedded document collections to find all image paths.
- * Guards against cyclic object graphs using a WeakSet.
+ * Walks the given documents (and their embedded documents, token actors, folder contents)
+ * and returns all unique media paths with the places they were found.
  */
-const collectDocumentImages = async (doc) => {
+const collectDocumentImages = (docs) => {
     const found = new Map(); // src -> { src, sources: Set<string> }
-    const visitedDocs = new Set();
-    const visitedObjects = new WeakSet();
+    const visited = new Set();
 
     const addImage = (rawSrc, sourceLabel = "Document") => {
         const src = String(rawSrc ?? "").trim();
         if (!src) return;
-        if (!found.has(src)) {
-            found.set(src, { src, sources: new Set([sourceLabel]) });
-        } else {
-            found.get(src).sources.add(sourceLabel);
+        if (/^(?:javascript|vbscript):/i.test(src)) return;
+        if (!found.has(src)) found.set(src, { src, sources: new Set([sourceLabel]) });
+        else found.get(src).sources.add(sourceLabel);
+    };
+
+    const scanString = (val, path) => {
+        if (isLikelyImagePath(val)) addImage(val, path);
+        else if (val.includes("<")) extractImagesFromHtml(val, addImage, path);
+        else if (HAS_EXT_REGEX.test(val)) {
+            for (const match of val.matchAll(URL_IN_TEXT_REGEX)) addImage(match[0], path);
         }
     };
 
-    const walkValue = (val, path) => {
-        if (!val) return;
-        if (typeof val === "string") {
-            if (isLikelyImagePath(val)) {
-                addImage(val, path);
-            } else if (val.includes("<") || val.includes(".")) {
-                extractImagesFromHtml(val, addImage, path);
-            }
-            return;
-        }
-        if (typeof val !== "object") return;
-
-        // Prevent infinite recursion on circular references
-        if (visitedObjects.has(val)) return;
-        visitedObjects.add(val);
-
+    const walkValue = (val, path, depth = 0) => {
+        if (!val || depth > CONFIG.scan.maxDepth) return;
+        if (typeof val === "string") return scanString(val, path);
         if (Array.isArray(val)) {
-            val.forEach((item, i) => walkValue(item, `${path}[${i}]`));
+            val.forEach((item, i) => walkValue(item, `${path}[${i}]`, depth + 1));
             return;
         }
-
-        for (const [k, v] of Object.entries(val)) {
-            if (k === "_id" || k === "_stats" || k === "flags" || k === "parent" || k === "collection") continue;
-            walkValue(v, path ? `${path}.${k}` : k);
+        if (typeof val === "object") {
+            for (const [k, v] of Object.entries(val)) {
+                if (k === "_id" || k === "_stats") continue;
+                if (k === "flags" && !CONFIG.scan.includeFlags) continue;
+                walkValue(v, path ? `${path}.${k}` : k, depth + 1);
+            }
         }
     };
 
-    const inspectDoc = async (target, prefix = "") => {
-        if (!target) return;
+    const inspectDoc = (target, prefix = "") => {
+        if (!target || typeof target !== "object") return;
         const docKey = target.uuid ?? `${target.documentName}:${target.id}`;
-        if (visitedDocs.has(docKey)) return;
-        visitedDocs.add(docKey);
+        if (visited.has(docKey)) return;
+        visited.add(docKey);
 
         const docLabel = prefix || target.name || target.documentName || "Document";
-        const rawObj = typeof target.toObject === "function" ? target.toObject(true) : target;
-        walkValue(rawObj, docLabel);
+        const collections = (target.collections && typeof target.collections === "object") ? target.collections : {};
 
-        // Explicitly traverse embedded collections (JournalEntry -> pages, Actor -> items/effects, etc.)
-        const collections = target.collections ? Object.values(target.collections) : [];
-        for (const col of collections) {
+        // Scan this document's own data WITHOUT its embedded collections (they are visited separately,
+        // which gives accurate labels and avoids scanning every embedded document twice).
+        if (typeof target.toObject === "function") {
+            const raw = target.toObject(false);
+            for (const key of Object.keys(collections)) delete raw[key];
+            walkValue(raw, docLabel);
+        }
+
+        for (const col of Object.values(collections)) {
+            if (typeof col?.[Symbol.iterator] !== "function") continue;
             for (const embedded of col) {
-                const subLabel = `${docLabel} → ${embedded.name || embedded.documentName}`;
-                await inspectDoc(embedded, subLabel);
+                inspectDoc(embedded, `${docLabel} → ${embedded.name || embedded.documentName}`);
+            }
+        }
+
+        // Token -> its actor (synthetic actor for unlinked tokens, world actor otherwise)
+        if (target.documentName === "Token" && target.actor) {
+            inspectDoc(target.actor, `${docLabel} → Actor: ${target.actor.name}`);
+        }
+
+        // Folder -> contents of the folder and all subfolders (index-only compendium entries are skipped)
+        if (target.documentName === "Folder") {
+            const folders = [target, ...(target.getSubfolders?.(true) ?? [])];
+            for (const folder of folders) {
+                for (const child of folder.contents ?? []) {
+                    if (typeof child?.toObject === "function") {
+                        inspectDoc(child);
+                    } else if (child && typeof child === "object") {
+                        // Compendium folders hold lightweight index entries (img/thumb only, as far as
+                        // the pack's index fields go): scan what is there instead of silently skipping.
+                        walkValue(child, `${folder.name} → ${child.name || child._id}`);
+                    }
+                }
             }
         }
     };
 
-    await inspectDoc(doc);
+    for (const doc of docs) inspectDoc(doc);
+
     return Array.from(found.values()).map(item => ({
         src: item.src,
         sources: Array.from(item.sources).join(", ")
@@ -217,16 +302,11 @@ const collectDocumentImages = async (doc) => {
 };
 
 /**
- * Collects unique image URLs from all currently open ImagePopout windows (AppV2 and legacy AppV1).
+ * Collects unique media URLs from all currently open ImagePopout windows.
  */
 const collectOpenPopoutImages = () => {
-    const allApps = [
-        ...foundry.applications.instances.values(),
-        ...Object.values(ui.windows ?? {})
-    ];
-    const popouts = allApps.filter(
-        app => app instanceof foundry.applications.apps.ImagePopout || app.element?.classList?.contains("image-popout")
-    );
+    const popouts = Array.from(foundry.applications.instances.values())
+        .filter(app => app instanceof foundry.applications.apps.ImagePopout || app.element?.classList.contains("image-popout"));
 
     const found = new Map(); // src -> { src, titles: Set<string> }
     const windowTitles = [];
@@ -235,22 +315,20 @@ const collectOpenPopoutImages = () => {
         const src = String(
             app.options?.src
             || app.object
-            || app.element?.querySelector("img")?.getAttribute("src")
+            || app.element?.querySelector("img, video")?.getAttribute("src")
+            || app.document?.img // unverified fallback for document-backed popouts
             || ""
         ).trim();
         if (!src) continue;
 
         const winTitle = String(app.title || app.options?.window?.title || "").trim()
-            || src.split("/").pop()?.split("?")[0]
+            || displayName(src)
             || "Image Popout";
 
         if (!windowTitles.includes(winTitle)) windowTitles.push(winTitle);
 
-        if (!found.has(src)) {
-            found.set(src, { src, titles: new Set([winTitle]) });
-        } else {
-            found.get(src).titles.add(winTitle);
-        }
+        if (!found.has(src)) found.set(src, { src, titles: new Set([winTitle]) });
+        else found.get(src).titles.add(winTitle);
     }
 
     return {
@@ -262,9 +340,31 @@ const collectOpenPopoutImages = () => {
     };
 };
 
+/** Token helpers: every selected / targeted token, as Token documents (actor is followed during the scan). */
+const getControlledTokens = () => Array.from(canvas?.tokens?.controlled ?? []);
+const getTargetedTokens = () => Array.from(game.user?.targets ?? []);
+const tokenUuids = (tokens) =>
+    Array.from(new Set(tokens.map(t => t?.document?.uuid).filter(Boolean)));
+
+/** Accepts several UUIDs separated by whitespace/commas/semicolons, and @UUID[...]{...} links. */
+const parseUuids = (raw) =>
+    Array.from(new Set(
+        String(raw ?? "")
+            .replace(/@UUID\[([^\]]+)\](?:\{[^}]*\})?/gi, " $1 ")
+            .split(/[\s,;]+/)
+            .map(s => s.trim())
+            .filter(Boolean)
+    ));
+
+// Prioritize controlled (selected) tokens, then fall back to targeted tokens
+const defaultUuids = (() => {
+    const controlled = tokenUuids(getControlledTokens());
+    return controlled.length ? controlled : tokenUuids(getTargetedTokens());
+})();
+
 // Inline styles only — DialogV2 sanitizes out <style> tags
 const S = {
-    wrap: "display:grid;grid-template-rows:auto auto auto 1fr auto;gap:8px;height:100%;min-height:420px;overflow:hidden;",
+    wrap: "display:grid;grid-template-rows:auto auto auto 1fr auto;gap:8px;height:660px;overflow:hidden;",
     topBar: "display:flex;gap:6px;align-items:center;",
     historyBar: "display:flex;gap:6px;align-items:center;",
     statusBar: "display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:4px 8px;background:rgba(0,0,0,0.2);border-radius:4px;min-height:28px;",
@@ -279,15 +379,10 @@ const S = {
     footerBar: "display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:28px;"
 };
 
-// Prioritize controlled (selected) token, then fall back to first targeted token
-const defaultUuid = canvas?.tokens?.controlled?.[0]?.actor?.uuid
-    ?? game.user?.targets?.first()?.actor?.uuid
-    ?? "";
-
 const content = `
 <div id="dii-wrap" style="${S.wrap}">
   <div style="${S.topBar}">
-    <input id="dii-uuid-inp" type="text" value="${escapeAttr(defaultUuid)}" placeholder="${escapeAttr(CONFIG.labels.uuidPlaceholder)}" style="flex:1;min-width:0;" />
+    <input id="dii-uuid-inp" type="text" value="${escapeAttr(defaultUuids.join(" "))}" placeholder="${escapeAttr(CONFIG.labels.uuidPlaceholder)}" style="flex:1;min-width:0;" />
     <button type="button" id="dii-scan-btn" style="flex:0 0 auto;width:auto;padding:0 12px;font-weight:bold;">
       <i class="${escapeAttr(CONFIG.icons.scan)}"></i> ${escapeAttr(CONFIG.labels.scanButton)}
     </button>
@@ -298,10 +393,10 @@ const content = `
     <button type="button" id="dii-history-clear-btn" style="flex:0 0 auto;width:auto;padding:0 8px;" title="${escapeAttr(CONFIG.labels.clearHistoryTooltip)}">
       <i class="${escapeAttr(CONFIG.icons.historyClear)}"></i>
     </button>
-    <button type="button" id="dii-token-btn" style="flex:0 0 auto;width:auto;padding:0 10px;" title="Use controlled token's Actor UUID">
+    <button type="button" id="dii-token-btn" style="flex:0 0 auto;width:auto;padding:0 10px;" title="Inspect all selected tokens (token data + actor)">
       <i class="${escapeAttr(CONFIG.icons.token)}"></i> ${escapeAttr(CONFIG.labels.inspectSelectedToken)}
     </button>
-    <button type="button" id="dii-target-btn" style="flex:0 0 auto;width:auto;padding:0 10px;" title="Use targeted token's Actor UUID">
+    <button type="button" id="dii-target-btn" style="flex:0 0 auto;width:auto;padding:0 10px;" title="Inspect all targeted tokens (token data + actor)">
       <i class="${escapeAttr(CONFIG.icons.target)}"></i> ${escapeAttr(CONFIG.labels.inspectTargetedToken)}
     </button>
     <button type="button" id="dii-popouts-btn" style="flex:0 0 auto;width:auto;padding:0 10px;" title="Grab images from all open Image Popout windows">
@@ -325,6 +420,7 @@ const content = `
   </div>
 </div>`;
 
+let resizeObserver = null;
 let lazyObserver = null;
 
 await foundry.applications.api.DialogV2.wait({
@@ -335,13 +431,25 @@ await foundry.applications.api.DialogV2.wait({
         { action: "close", label: "Close", icon: "fa-solid fa-xmark" }
     ],
     render: (ev, dlg) => {
-        const el = dlg?.element ?? dlg;
-        const winContent = el.querySelector(".window-content");
-        if (winContent) {
-            winContent.style.display = "flex";
-            winContent.style.flexDirection = "column";
-            winContent.style.minHeight = "0";
-        }
+        globalThis.__diiDialog = dlg;
+
+        const el = dlg.element;
+        const wrapEl = el.querySelector("#dii-wrap");
+        const headerEl = el.querySelector(".window-header");
+        const footerEl = el.querySelector(".form-footer, footer");
+
+        const syncWrapHeight = () => {
+            if (!el.isConnected || !wrapEl) return;
+            const totalH = el.clientHeight;
+            const headerH = headerEl?.offsetHeight ?? 36;
+            const footerH = footerEl?.offsetHeight ?? 44;
+            const targetH = Math.max(360, totalH - headerH - footerH - 36);
+            wrapEl.style.height = `${targetH}px`;
+        };
+        syncWrapHeight();
+        resizeObserver?.disconnect();
+        resizeObserver = new ResizeObserver(syncWrapHeight);
+        resizeObserver.observe(el);
 
         const uuidInp = el.querySelector("#dii-uuid-inp");
         const scanBtn = el.querySelector("#dii-scan-btn");
@@ -360,6 +468,7 @@ await foundry.applications.api.DialogV2.wait({
         let currentImages = [];
         let renderedCount = 0;
         let isLazyMode = false;
+        let requestSeq = 0; // newest request wins when async lookups overlap
 
         const syncHistoryDropdown = (activeIndex = -1) => {
             const placeholder = history.length
@@ -369,7 +478,8 @@ await foundry.applications.api.DialogV2.wait({
             historySel.innerHTML = `<option value="-1">${escapeAttr(placeholder)}</option>` +
                 history.map((item, idx) => {
                     const typeBadge = item.docType ? `[${item.docType}] ` : "";
-                    const suffix = item.kind === "uuid" && item.label !== item.key ? ` (${item.key})` : "";
+                    const keyShort = String(item.key ?? "").length > 60 ? `${String(item.key).slice(0, 57)}…` : item.key;
+                    const suffix = item.kind === "uuid" && item.label !== item.key ? ` (${keyShort})` : "";
                     const display = `${typeBadge}${item.label}${suffix}`;
                     return `<option value="${idx}">${escapeAttr(display)}</option>`;
                 }).join("");
@@ -397,14 +507,19 @@ await foundry.applications.api.DialogV2.wait({
         };
 
         const createCard = (item) => {
-            const fileName = item.src.split("/").pop()?.split("?")[0] || item.src;
+            const fileName = displayName(item.src);
+            const video = isVideoSrc(item.src);
             const card = document.createElement("div");
             card.style.cssText = S.card;
-            card.title = `${item.src}\n\nFound in: ${item.sources}`;
+            card.title = `${truncate(item.src)}\n\nFound in: ${item.sources}`;
+
+            const mediaHtml = video
+                ? `<video data-media="1" src="${escapeAttr(item.src)}" muted loop playsinline preload="metadata" style="${S.img}"></video>`
+                : `<img data-media="1" src="${escapeAttr(item.src)}" loading="lazy" decoding="async" style="${S.img}" alt="${escapeAttr(fileName)}" />`;
 
             card.innerHTML = `
                 <div data-preview="1" style="${S.thumbBox}" title="${escapeAttr(CONFIG.labels.openPreviewTooltip)}">
-                    <img src="${escapeAttr(item.src)}" loading="lazy" decoding="async" style="${S.img}" alt="${escapeAttr(fileName)}" />
+                    ${mediaHtml}
                 </div>
                 <div style="${S.cardFooter}">
                     <span style="${S.fileName}">${escapeAttr(fileName)}</span>
@@ -413,17 +528,23 @@ await foundry.applications.api.DialogV2.wait({
                 </div>
             `;
 
-            const imgEl = card.querySelector("img");
-            imgEl.addEventListener("error", () => {
+            const mediaEl = card.querySelector("[data-media]");
+            mediaEl.addEventListener("error", () => {
                 const box = card.querySelector("[data-preview]");
                 box.innerHTML = `<div style="text-align:center;opacity:0.5;padding:6px;font-size:11px;"><i class="${escapeAttr(CONFIG.icons.broken)}" style="font-size:20px;display:block;margin-bottom:4px;"></i>Broken / Unreachable</div>`;
             });
+
+            if (video) {
+                // Animated tokens: play on hover only.
+                card.addEventListener("mouseenter", () => { mediaEl.play?.().catch(() => { }); });
+                card.addEventListener("mouseleave", () => { mediaEl.pause?.(); });
+            }
 
             card.querySelector("[data-preview]").addEventListener("click", () => {
                 new foundry.applications.apps.ImagePopout({
                     src: item.src,
                     window: { title: fileName }
-                }).render({ force: true });
+                }).render(true);
             });
 
             const copyBtn = card.querySelector("[data-copy]");
@@ -431,8 +552,12 @@ await foundry.applications.api.DialogV2.wait({
             copyBtn.addEventListener("mouseleave", () => { copyBtn.style.opacity = "0.75"; });
             copyBtn.addEventListener("click", async (e) => {
                 e.stopPropagation();
-                await game.clipboard.copyPlainText(item.src);
-                ui.notifications.info(fmt(CONFIG.notifications.copied, { src: item.src }));
+                try {
+                    await game.clipboard.copyPlainText(item.src);
+                    ui.notifications.info(fmt(CONFIG.notifications.copied, { src: truncate(item.src, 120) }));
+                } catch {
+                    ui.notifications.warn(CONFIG.notifications.copyFailed);
+                }
             });
 
             const chatBtn = card.querySelector("[data-chat]");
@@ -440,13 +565,24 @@ await foundry.applications.api.DialogV2.wait({
             chatBtn.addEventListener("mouseleave", () => { chatBtn.style.opacity = "0.75"; });
             chatBtn.addEventListener("click", async (e) => {
                 e.stopPropagation();
-                await foundry.documents.ChatMessage.create({
-                    content: `<figure style="margin:0;text-align:center;"><img src="${escapeAttr(item.src)}" alt="${escapeAttr(fileName)}" style="max-width:100%;border-radius:4px;"></figure>`
+                const mediaTag = video
+                    ? `<video src="${escapeAttr(item.src)}" controls loop muted playsinline preload="metadata"${CONFIG.chat.videoAutoplay ? " autoplay" : ""} style="max-width:100%;border-radius:4px;"></video>`
+                    : `<img src="${escapeAttr(item.src)}" alt="${escapeAttr(fileName)}" style="max-width:100%;border-radius:4px;">`;
+                await ChatMessage.create({
+                    content: `<figure style="margin:0;text-align:center;">${mediaTag}</figure>`
                 });
                 ui.notifications.info(CONFIG.notifications.postedToChat);
             });
 
             return card;
+        };
+
+        // The IntersectionObserver only fires on visibility *changes*. If the sentinel is still visible
+        // after a batch was appended (tall window), no new event would come, so re-arm the observer.
+        const rearmSentinel = () => {
+            if (!lazyObserver) return;
+            lazyObserver.unobserve(sentinelEl);
+            lazyObserver.observe(sentinelEl);
         };
 
         const appendBatch = (count) => {
@@ -459,6 +595,7 @@ await foundry.applications.api.DialogV2.wait({
             gridEl.appendChild(frag);
             renderedCount = end;
             updateLazyControls();
+            if (isLazyMode && renderedCount < currentImages.length) rearmSentinel();
         };
 
         const renderImageSet = ({ images, label, docType }) => {
@@ -471,6 +608,7 @@ await foundry.applications.api.DialogV2.wait({
             const safeType = escapeAttr(docType);
 
             if (!currentImages.length) {
+                isLazyMode = false;
                 summaryEl.innerHTML = fmt(CONFIG.labels.noImagesFound, { name: safeName, type: safeType });
                 updateLazyControls();
                 return;
@@ -484,8 +622,7 @@ await foundry.applications.api.DialogV2.wait({
 
             // Eagerly render up to 3 pages (108 thumbnails); lazy-load subsequent pages if larger
             isLazyMode = currentImages.length > EAGER_LIMIT;
-            const initialBatch = isLazyMode ? EAGER_LIMIT : currentImages.length;
-            appendBatch(initialBatch);
+            appendBatch(isLazyMode ? EAGER_LIMIT : currentImages.length);
         };
 
         // IntersectionObserver inside the scrollable grid container for automatic lazy loading
@@ -501,40 +638,59 @@ await foundry.applications.api.DialogV2.wait({
         });
         lazyObserver.observe(sentinelEl);
 
-        const inspectUuid = async (rawUuid) => {
-            // Strip @UUID[...]{...} wrapper if user pasted a Foundry content link
-            const cleaned = String(rawUuid ?? "")
-                .trim()
-                .replace(/^@UUID\[([^\]]+)\](?:\{[^}]*\})?$/i, "$1")
-                .trim();
-
-            if (!cleaned) {
+        /**
+         * Inspects one or more UUIDs (documents, tokens, folders...). `record: false` keeps the
+         * automatic scan on window open out of the history.
+         */
+        const inspectUuid = async (rawUuids, { record = true } = {}) => {
+            const uuids = parseUuids(rawUuids);
+            if (!uuids.length) {
                 return ui.notifications.warn(CONFIG.notifications.missingUuid);
             }
-            uuidInp.value = cleaned;
+            uuidInp.value = uuids.join(" ");
+            const seq = ++requestSeq;
 
-            let doc = null;
-            try {
-                doc = await foundry.utils.fromUuid(cleaned);
-            } catch {
-                doc = null;
+            const resolved = await Promise.all(uuids.map(async (uuid) => {
+                try {
+                    return { uuid, doc: await fromUuid(uuid) };
+                } catch {
+                    return { uuid, doc: null };
+                }
+            }));
+            if (seq !== requestSeq) return; // a newer request started meanwhile
+
+            const ok = resolved.filter(r => r.doc);
+            const missing = resolved.filter(r => !r.doc).map(r => r.uuid);
+
+            if (!ok.length) {
+                return ui.notifications.error(fmt(CONFIG.notifications.notFound, { uuid: missing.join(", ") }));
+            }
+            if (missing.length) {
+                ui.notifications.warn(fmt(CONFIG.notifications.partialNotFound, {
+                    count: missing.length,
+                    uuid: missing.join(", ")
+                }));
             }
 
-            if (!doc) {
-                return ui.notifications.error(fmt(CONFIG.notifications.notFound, { uuid: cleaned }));
+            const docs = ok.map(r => r.doc);
+            const images = collectDocumentImages(docs);
+
+            const names = docs.map(d => String(d.name ?? "").trim() || d.documentName || "Document");
+            const label = names.length > 3
+                ? `${names.slice(0, 3).join(", ")} … (+${names.length - 3})`
+                : names.join(", ");
+            const docType = Array.from(new Set(docs.map(d => d.documentName || "Document"))).join(" / ");
+
+            if (record) {
+                await recordHistory({
+                    kind: "uuid",
+                    key: ok.map(r => r.uuid).join(" "),
+                    label,
+                    docType
+                });
+                if (seq !== requestSeq) return;
+                syncHistoryDropdown(0);
             }
-
-            const images = await collectDocumentImages(doc);
-            const label = String(doc.name ?? "").trim() || cleaned;
-            const docType = doc.documentName || "Document";
-
-            await recordHistory({
-                kind: "uuid",
-                key: cleaned,
-                label,
-                docType
-            });
-            syncHistoryDropdown(0);
 
             renderImageSet({ images, label, docType });
         };
@@ -544,20 +700,21 @@ await foundry.applications.api.DialogV2.wait({
             if (!images.length) {
                 return ui.notifications.warn(CONFIG.notifications.noOpenPopouts);
             }
+            requestSeq++; // invalidate any pending UUID lookup
 
             uuidInp.value = "";
             const titleSnippet = windowTitles.slice(0, 3).join(", ") + (windowTitles.length > 3 ? "…" : "");
             const label = titleSnippet
                 ? `${fmt(CONFIG.labels.popoutGroupLabel, { count: images.length })} — ${titleSnippet}`
                 : fmt(CONFIG.labels.popoutGroupLabel, { count: images.length });
-            const key = images.map(i => i.src).sort().join("|");
+            const key = `popouts:${images.length}:${hashString(images.map(i => i.src).sort().join("|"))}`;
 
             await recordHistory({
                 kind: "popouts",
                 key,
                 label,
                 docType: CONFIG.labels.popoutTypeLabel,
-                images
+                images: images.slice(0, CONFIG.storage.maxSnapshotImages)
             });
             syncHistoryDropdown(0);
 
@@ -577,18 +734,15 @@ await foundry.applications.api.DialogV2.wait({
         });
 
         tokenBtn.addEventListener("click", () => {
-            const actorUuid = canvas?.tokens?.controlled?.[0]?.actor?.uuid;
-            if (!actorUuid) return ui.notifications.warn(CONFIG.notifications.noTokenSelected);
-            uuidInp.value = actorUuid;
-            inspectUuid(actorUuid);
+            const uuids = tokenUuids(getControlledTokens());
+            if (!uuids.length) return ui.notifications.warn(CONFIG.notifications.noTokenSelected);
+            inspectUuid(uuids.join(" "));
         });
 
         targetBtn.addEventListener("click", () => {
-            const targetToken = game.user?.targets?.first();
-            const actorUuid = targetToken?.actor?.uuid;
-            if (!actorUuid) return ui.notifications.warn(CONFIG.notifications.noTokenTargeted);
-            uuidInp.value = actorUuid;
-            inspectUuid(actorUuid);
+            const uuids = tokenUuids(getTargetedTokens());
+            if (!uuids.length) return ui.notifications.warn(CONFIG.notifications.noTokenTargeted);
+            inspectUuid(uuids.join(" "));
         });
 
         popoutsBtn.addEventListener("click", inspectOpenPopouts);
@@ -601,6 +755,7 @@ await foundry.applications.api.DialogV2.wait({
             if (chosen.kind === "uuid") {
                 await inspectUuid(chosen.key);
             } else if (chosen.kind === "popouts") {
+                requestSeq++;
                 uuidInp.value = "";
                 await recordHistory(chosen);
                 syncHistoryDropdown(0);
@@ -619,7 +774,8 @@ await foundry.applications.api.DialogV2.wait({
                 content: fmt(CONFIG.labels.clearHistoryBody, {
                     count: history.length,
                     user: escapeAttr(game.user.name)
-                })
+                }),
+                rejectClose: false
             });
             if (!ok) return;
             history = [];
@@ -631,10 +787,12 @@ await foundry.applications.api.DialogV2.wait({
         moreBtn.addEventListener("click", () => appendBatch(PAGE_SIZE));
 
         syncHistoryDropdown(-1);
-        if (defaultUuid) inspectUuid(defaultUuid);
+        if (defaultUuids.length) inspectUuid(defaultUuids.join(" "), { record: false });
     },
     close: () => {
+        resizeObserver?.disconnect();
         lazyObserver?.disconnect();
+        globalThis.__diiDialog = null;
     },
     rejectClose: false
 });
