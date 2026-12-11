@@ -33,6 +33,7 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
     let showNpcs = SHOW_NPCS_DEFAULT;
     let trackedActorIds = new Set();
     let lastHtml = "";
+    let lastLayoutKey = "";
 
     const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 
@@ -67,10 +68,17 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
         "flags.daggerheart.actionTokens"
     ];
 
+    /** Collects all Actors across any Actor folders matching `folderName`. */
+    const getActorsInNamedFolders = (folderName) => {
+        if (!folderName) return { found: false, actors: [] };
+        const folders = game.folders.filter((f) => f.type === "Actor" && f.name === folderName);
+        if (!folders.length) return { found: false, actors: [] };
+        return { found: true, actors: folders.flatMap((f) => f.contents) };
+    };
+
     /** Resolves companion Actors in COMPANIONS linked to a given PC Actor via .system.partner.id. */
-    const findCompanionsFor = (pcActor, companionFolder) => {
-        const source = companionFolder ? companionFolder.contents : game.actors.contents;
-        return source
+    const findCompanionsFor = (pcActor, companionActors) => {
+        return companionActors
             .filter((a) => a.type === "companion" && a.system?.partner?.id === pcActor.id)
             .sort((a, b) => a.name.localeCompare(b.name));
     };
@@ -78,9 +86,9 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
     /** Collects the player rows (with nested companions) and (optionally) NPC Officer rows. */
     const collectData = () => {
         const combatants = game.combat?.combatants ?? [];
-        const companionFolder = COMPANIONS
-            ? game.folders.find((f) => f.name === COMPANIONS && f.type === "Actor")
-            : null;
+        const companionActors = COMPANIONS
+            ? getActorsInNamedFolders(COMPANIONS).actors
+            : game.actors.contents;
 
         const rowFor = (a, tooltip, online, kind = "pc") => {
             const s = a.system ?? {};
@@ -120,7 +128,7 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
             const pc = u.character;
             pcs.push(rowFor(pc, `${u.name} [${pc.name}]`, u.active, "pc"));
 
-            for (const comp of findCompanionsFor(pc, companionFolder)) {
+            for (const comp of findCompanionsFor(pc, companionActors)) {
                 if (assignedCompanionIds.has(comp.id)) continue;
                 assignedCompanionIds.add(comp.id);
                 pcs.push(rowFor(comp, `${comp.name} (${pc.name}’s Companion)`, u.active, "companion"));
@@ -129,17 +137,17 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
 
         let npc = null;
         if (showNpcs) {
-            const folder = game.folders.find((f) => f.name === NPC_FOLDER && f.type === "Actor");
+            const { found, actors: folderActors } = getActorsInNamedFolders(NPC_FOLDER);
             const pcIds = new Set(pcs.map((r) => r.actorId));
-            const actors = folder
-                ? folder.contents
+            const actors = found
+                ? folderActors
                     .filter((a) => (a.type === "character" || a.type === "adversary") && !pcIds.has(a.id))
                     .sort((a, b) => a.name.localeCompare(b.name))
                 : [];
             npc = {
                 title: NPC_FOLDER,
                 rows: actors.map((a) => rowFor(a, a.name, undefined, "npc")),
-                note: !folder
+                note: !found
                     ? `Actor folder “${NPC_FOLDER}” not found.`
                     : actors.length
                         ? ""
@@ -160,7 +168,7 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
   <td style="padding:${pad};${wStyle}${sepStyle}">
     <div style="position:relative;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.16);border-radius:3px;height:20px;line-height:18px;text-align:center;overflow:hidden;font-weight:bold;color:#fff;text-shadow:0 1px 2px #000;">
       <div style="position:absolute;inset:0 auto 0 0;width:${stat.pct}%;background:${color};opacity:0.68;"></div>
-      <span style="position:relative;z-index:1;">${stat.text}</span>
+      <span style="position:relative;z-index:1;">${esc(stat.text)}</span>
     </div>
   </td>`;
     };
@@ -262,10 +270,16 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
         trackedActorIds = new Set([...data.pcs, ...(data.npc?.rows ?? [])].map((r) => r.actorId));
     };
 
+    const computeLayoutKey = (data) => {
+        const hasSpot = [...data.pcs, ...(data.npc?.rows ?? [])].some((r) => r.spot !== null);
+        return `${data.pcs.length}:${data.npc?.rows.length ?? -1}:${hasSpot}`;
+    };
+
     // ---- Initial content ----
     const initialData = collectData();
     trackIds(initialData);
     lastHtml = renderDialogHtml(initialData);
+    lastLayoutKey = computeLayoutKey(initialData);
 
     const smallBtn = "width:auto;height:22px;min-height:22px;line-height:1;font-size:11px;padding:0 8px;margin:0;";
     const checkLabel = "display:flex;align-items:center;gap:5px;margin:0;cursor:pointer;";
@@ -298,9 +312,14 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
         const html = renderDialogHtml(data);
         if (!force && html === lastHtml) return;
 
+        const layoutKey = computeLayoutKey(data);
         lastHtml = html;
         wrap.innerHTML = html;
-        dialog.setPosition({ width: "auto", height: "auto" });
+
+        if (layoutKey !== lastLayoutKey) {
+            lastLayoutKey = layoutKey;
+            dialog.setPosition({ width: "auto", height: "auto" });
+        }
     };
     const refreshSoon = foundry.utils.debounce(() => refresh(), 100);
 
@@ -315,6 +334,10 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
     // ---- Hooks: registered now, removed on close ----
     const registered = [];
     const on = (name, fn) => registered.push([name, Hooks.on(name, fn)]);
+    const cleanupHooks = () => {
+        for (const [name, id] of registered) Hooks.off(name, id);
+        registered.length = 0;
+    };
 
     on("updateActor", (actor, changes) => {
         if (trackedActorIds.has(actor.id)) return refreshSoon();
@@ -328,7 +351,7 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
     }
     for (const name of ["createFolder", "updateFolder", "deleteFolder"]) {
         on(name, () => {
-            if (showNpcs) refreshSoon();
+            if (showNpcs || COMPANIONS) refreshSoon();
         });
     }
     for (const name of ["createItem", "updateItem", "deleteItem"]) {
@@ -336,7 +359,14 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
             if (trackedActorIds.has(item.parent?.id)) refreshSoon();
         });
     }
-    on("updateUser", () => refreshSoon());
+    for (const name of ["createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
+        on(name, (effect) => {
+            if (trackedActorIds.has(effect.parent?.id)) refreshSoon();
+        });
+    }
+    on("updateUser", (_user, changes) => {
+        if ("character" in changes || "name" in changes || "active" in changes) refreshSoon();
+    });
     on("userConnected", () => refreshSoon());
     for (const name of [
         "createCombat", "updateCombat", "deleteCombat",
@@ -345,27 +375,26 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
         on(name, () => refreshSoon());
     }
 
-    dialog.addEventListener("close", () => {
-        for (const [name, id] of registered) Hooks.off(name, id);
-        registered.length = 0;
-    });
+    dialog.addEventListener("close", cleanupHooks);
 
     // ---- Controls ----
     dialog.addEventListener("render", () => {
         const root = dialog.element;
-        if (!root) return;
+        if (!root || root.dataset.dhBound) return;
+        root.dataset.dhBound = "1";
 
-        root.querySelector("#dh-online-only")?.addEventListener("change", (e) => {
-            onlineOnly = e.currentTarget.checked;
-            refresh(true);
+        root.addEventListener("change", (e) => {
+            if (e.target.id === "dh-online-only") {
+                onlineOnly = e.target.checked;
+                refresh(true);
+            } else if (e.target.id === "dh-show-npcs") {
+                showNpcs = e.target.checked;
+                refresh(true);
+            }
         });
 
-        root.querySelector("#dh-show-npcs")?.addEventListener("change", (e) => {
-            showNpcs = e.currentTarget.checked;
-            refresh(true);
-        });
-
-        root.querySelector("#dh-send-chat")?.addEventListener("click", async () => {
+        root.addEventListener("click", async (e) => {
+            if (!e.target.closest("#dh-send-chat")) return;
             const data = collectData();
             if (!data.pcs.length && !data.npc?.rows.length) {
                 ui.notifications.warn("Nothing to report.");
@@ -378,12 +407,22 @@ const COMPANIONS = "Companions";        // name of the Actor folder for Companio
           </div>
           ${buildTable(data, 22, true)}
         </div>`;
-            await ChatMessage.create({
-                speaker: { alias: "Crew Ledger" },
-                content: chatHtml
-            });
+            try {
+                await ChatMessage.create({
+                    speaker: { alias: "Crew Ledger" },
+                    content: chatHtml
+                });
+            } catch (err) {
+                console.error("Party Status | Failed to post to chat:", err);
+                ui.notifications.error("Could not send Party Status to chat.");
+            }
         });
     });
 
-    await dialog.render({ force: true });
+    try {
+        await dialog.render({ force: true });
+    } catch (err) {
+        cleanupHooks();
+        throw err;
+    }
 })();
