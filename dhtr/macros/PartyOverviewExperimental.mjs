@@ -205,6 +205,12 @@ function mapEntryItem(item, rollData) {
  */
 function extractActorTelemetry(actor) {
     const sys = actor.system;
+
+    // Ensure derived data (such as armorScore) is recomputed after embedded item mark changes
+    if (typeof actor.prepareDerivedData === "function") {
+        actor.prepareDerivedData();
+    }
+
     const rollData = typeof actor.getRollData === "function" ? actor.getRollData() : sys;
 
     // 1. HP & Stress (value = marked/spent, max = derived total slots)
@@ -229,7 +235,7 @@ function extractActorTelemetry(actor) {
         max: Number(derivedMaxHope),
     };
 
-    // 3. Armor (Read directly from rollData.armorScore)
+    // 3. Armor (Read fresh derived armorScore from getRollData())
     const equippedArmorItems = actor.items.filter((i) => i.type === "armor" && i.system?.equipped);
     const armorNames = equippedArmorItems.map((i) => i.name);
     const armorSrc = rollData.armorScore ?? sys.armorScore ?? null;
@@ -245,8 +251,8 @@ function extractActorTelemetry(actor) {
         armor.max = Number(armorSrc.max ?? 0);
     } else {
         for (const item of equippedArmorItems) {
-            armor.value += Number(item.system?.armor?.current ?? 0);
-            armor.max += Number(item.system?.armor?.max ?? 0);
+            armor.value += Number(item.system?.marks?.value ?? item.system?.armor?.current ?? 0);
+            armor.max += Number(item.system?.marks?.max ?? item.system?.armor?.max ?? 0);
         }
     }
 
@@ -380,18 +386,25 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     _registerHooks() {
         if (this._hookIds.length) return;
 
+        const isTrackedActor = (actor) => {
+            if (!actor) return false;
+            const tracked = this.userConfig.actorUuids;
+            if (tracked.includes(actor.uuid)) return true;
+            // Match synthetic token actors when a Token UUID was stored
+            if (actor.parent?.uuid && tracked.includes(actor.parent.uuid)) return true;
+            return false;
+        };
+
         const rerenderIfTracked = (actor) => {
-            if (!actor) return;
-            if (this.userConfig.actorUuids.includes(actor.uuid)) {
-                this.render({ force: false });
-            }
+            if (!isTrackedActor(actor)) return;
+            // Defer one microtask so Foundry completes prepareDerivedData() on the Actor/Items
+            queueMicrotask(() => this.render({ force: false }));
         };
 
         const onActorUpdate = Hooks.on("updateActor", (actor) => rerenderIfTracked(actor));
         const onActorDelete = Hooks.on("deleteActor", (actor) => rerenderIfTracked(actor));
-        const onTokenDelete = Hooks.on("deleteToken", (tokenDoc) => {
-            if (tokenDoc?.actor) rerenderIfTracked(tokenDoc.actor);
-        });
+        const onTokenUpdate = Hooks.on("updateToken", (tokenDoc) => rerenderIfTracked(tokenDoc?.actor));
+        const onTokenDelete = Hooks.on("deleteToken", (tokenDoc) => rerenderIfTracked(tokenDoc?.actor));
         const onItemUpdate = Hooks.on("updateItem", (item) => rerenderIfTracked(item.parent));
         const onItemCreate = Hooks.on("createItem", (item) => rerenderIfTracked(item.parent));
         const onItemDelete = Hooks.on("deleteItem", (item) => rerenderIfTracked(item.parent));
@@ -411,6 +424,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         this._hookIds = [
             ["updateActor", onActorUpdate],
             ["deleteActor", onActorDelete],
+            ["updateToken", onTokenUpdate],
             ["deleteToken", onTokenDelete],
             ["updateItem", onItemUpdate],
             ["createItem", onItemCreate],
