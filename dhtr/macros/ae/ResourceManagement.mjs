@@ -1,6 +1,8 @@
 /**
  * Daggerheart Party Inventory Observer
  * Foundry VTT v14+ (ApplicationV2 + DialogV2)
+ * 
+ * suggested icon: 
  */
 
 const CONFIG = {
