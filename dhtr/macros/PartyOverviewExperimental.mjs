@@ -2,7 +2,7 @@
  * ============================================================================
  * DAGGERHEART PARTY OVERVIEW — FOUNDRY VTT v14 (Foundryborn System v2.13+)
  * ============================================================================
- * - Read-only telemetry of tracked Actors (HP, Stress, Armor, Hope, Loadouts).
+ * - Read-only telemetry of tracked Actors (HP, Stress, Armor, Hope, Loadout, Features, Inventory).
  * - Persists ONLY macro configuration, tracked UUIDs, and UI collapse state on `game.user` flags.
  * - Drag & Drop Actors from Sidebar or Tokens from Canvas to add.
  * - Drag cards horizontally to reorder when Sort Mode is set to "Manual".
@@ -17,7 +17,7 @@ const CONFIG = {
     // ApplicationV2 Window Settings
     appId: "dh-party-overview-app",
     windowTitle: "Daggerheart — Party Overview",
-    defaultWidth: 940,
+    defaultWidth: 960,
     defaultHeight: "auto",
 
     // Default User Flag State (overridden once saved to game.user)
@@ -28,6 +28,7 @@ const CONFIG = {
         collapsed: {          // Persisted collapsible section states
             loadout: false,
             features: false,
+            inventory: false,
         },
     },
 
@@ -37,6 +38,7 @@ const CONFIG = {
     // Daggerheart Rules & Item Type Config
     baseMaxHope: 6,
     loadoutItemTypes: ["domainCard", "feature"],
+    inventoryItemTypes: ["weapon", "armor", "consumable", "loot"],
     // Set to true if you also want Ancestry / Community / Subclass cards listed under Features
     includeHeritageCards: false,
 };
@@ -96,13 +98,20 @@ function isItemUnlocked(item, actor) {
 }
 
 /**
- * Normalizes a single capability/card item for display.
+ * Normalizes a single capability, card, or inventory item for display.
  */
-function mapCapabilityItem(item, rollData) {
+function mapEntryItem(item, rollData) {
     const usageBadges = [];
     let isDepleted = false;
 
-    // A. Item-level Resource (e.g., Seraph "Prayer Dice" with type: "diceValue")
+    // A. Quantity badge for stackable inventory items (consumables, loot, etc.)
+    const qty = Number(item.system?.quantity ?? 1);
+    if (CONFIG.inventoryItemTypes.includes(item.type)) {
+        if (qty > 1) usageBadges.push(`×${qty}`);
+        if (qty <= 0) isDepleted = true;
+    }
+
+    // B. Item-level Resource (e.g., Seraph "Prayer Dice" with type: "diceValue")
     const res = item.system?.resource;
     if (res && typeof res === "object") {
         const val = Number(res.value ?? 0);
@@ -116,7 +125,7 @@ function mapCapabilityItem(item, rollData) {
         }
     }
 
-    // B. Action-level Limited Uses (e.g., "Bold Presence", "Boon: Never Say Die", "Leadership at Sea")
+    // C. Action-level Limited Uses (e.g., "Bold Presence", "Boon: Never Say Die", "Leadership at Sea")
     const actions = Object.values(item.system?.actions ?? {});
     for (const act of actions) {
         const maxUses = resolveFormulaNumber(act.uses?.max, rollData);
@@ -137,6 +146,8 @@ function mapCapabilityItem(item, rollData) {
     // Subtitle & Category Badge
     let subtitle = "";
     let domainKey = "";
+    const isEquipped = Boolean(item.system?.equipped);
+
     if (item.type === "domainCard") {
         domainKey = String(item.system?.domain ?? "").toLowerCase();
         const domLabel = domainKey ? domainKey[0].toUpperCase() + domainKey.slice(1) : "Domain";
@@ -149,6 +160,17 @@ function mapCapabilityItem(item, rollData) {
         subtitle = granterType
             ? `${granterType[0].toUpperCase() + granterType.slice(1)}${granterId ? ` (${granterId})` : ""}`
             : "Feature";
+    } else if (item.type === "weapon") {
+        const slot = item.system?.secondary ? "Secondary" : "Primary";
+        const range = item.system?.attack?.range ? ` • ${item.system.attack.range}` : "";
+        subtitle = `${isEquipped ? "Equipped • " : ""}${slot} Weapon${range}`;
+    } else if (item.type === "armor") {
+        const tier = item.system?.tier ? ` • Tier ${item.system.tier}` : "";
+        subtitle = `${isEquipped ? "Equipped Armor" : "Armor"}${tier}`;
+    } else if (item.type === "consumable") {
+        subtitle = "Consumable";
+    } else if (item.type === "loot") {
+        subtitle = "Loot / Gear";
     } else {
         subtitle = item.type[0].toUpperCase() + item.type.slice(1);
     }
@@ -157,6 +179,7 @@ function mapCapabilityItem(item, rollData) {
         id: item.id,
         name: item.name,
         type: item.type,
+        isEquipped,
         domainKey,
         subtitle,
         img: item.img || "icons/svg/mystery-man.svg",
@@ -168,7 +191,7 @@ function mapCapabilityItem(item, rollData) {
 }
 
 /**
- * Extracts normalized resource, loadout, and feature telemetry from a Foundryborn Daggerheart Actor.
+ * Extracts normalized resource, loadout, feature, and inventory telemetry from a Foundryborn Daggerheart Actor.
  */
 function extractActorTelemetry(actor) {
     const sys = actor.system;
@@ -223,26 +246,35 @@ function extractActorTelemetry(actor) {
     const severe = rollData.damageThresholds?.severe ?? sys.damageThresholds?.severe ?? "—";
 
     // 5. Separated Loadout (Domain Cards) & Features
-    const allowedTypes = [...CONFIG.loadoutItemTypes];
+    const allowedCapabilityTypes = [...CONFIG.loadoutItemTypes];
     if (CONFIG.includeHeritageCards) {
-        allowedTypes.push("ancestry", "community", "subclass", "class");
+        allowedCapabilityTypes.push("ancestry", "community", "subclass", "class");
     }
 
-    const activeItems = actor.items.filter(
-        (i) => allowedTypes.includes(i.type) && isItemUnlocked(i, actor)
+    const activeCapabilities = actor.items.filter(
+        (i) => allowedCapabilityTypes.includes(i.type) && isItemUnlocked(i, actor)
     );
 
-    const loadoutCards = activeItems
+    const loadoutCards = activeCapabilities
         .filter((i) => i.type === "domainCard")
-        .map((i) => mapCapabilityItem(i, rollData))
+        .map((i) => mapEntryItem(i, rollData))
         .sort((a, b) => a.name.localeCompare(b.name));
 
-    const features = activeItems
+    const features = activeCapabilities
         .filter((i) => i.type !== "domainCard")
-        .map((i) => mapCapabilityItem(i, rollData))
+        .map((i) => mapEntryItem(i, rollData))
         .sort((a, b) => a.name.localeCompare(b.name));
 
-    // 6. Active Player Ownership Check
+    // 6. Inventory (Weapons, Armor, Consumables, Loot) — Equipped first, then alphabetical
+    const inventory = actor.items
+        .filter((i) => CONFIG.inventoryItemTypes.includes(i.type) && i.system?.disabled !== true)
+        .map((i) => mapEntryItem(i, rollData))
+        .sort((a, b) => {
+            if (a.isEquipped !== b.isEquipped) return a.isEquipped ? -1 : 1;
+            return a.name.localeCompare(b.name);
+        });
+
+    // 7. Active Player Ownership Check
     const activePlayerOwners = game.users.filter(
         (u) => !u.isGM && u.active && actor.testUserPermission(u, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER)
     );
@@ -260,6 +292,7 @@ function extractActorTelemetry(actor) {
         thresholds: `${major} / ${severe}`,
         loadoutCards,
         features,
+        inventory,
         isPlayerOnline: activePlayerOwners.length > 0,
         ownerNames: activePlayerOwners.map((u) => u.name).join(", "),
     };
@@ -446,8 +479,8 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
 
     _renderItemEntry(actorUuid, item) {
         return `
-      <button type="button"
-        class="dh-entry-row is-${escapeHTML(item.type)} ${item.isDepleted ? "is-depleted" : ""}"
+      <div role="button" tabindex="0"
+        class="dh-entry-row is-${escapeHTML(item.type)} ${item.isEquipped ? "is-equipped" : ""} ${item.isDepleted ? "is-depleted" : ""}"
         data-action="inspectCard"
         data-uuid="${escapeHTML(actorUuid)}"
         data-item-id="${escapeHTML(item.id)}"
@@ -458,7 +491,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
           <span class="dh-entry-sub">${escapeHTML(item.subtitle)}</span>
         </div>
         ${item.usageLabel ? `<span class="dh-entry-uses">${escapeHTML(item.usageLabel)}</span>` : ""}
-      </button>
+      </div>
     `;
     }
 
@@ -469,7 +502,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
 
         return `
       <section class="dh-pc-section ${isCollapsed ? "is-collapsed" : ""}">
-        <button type="button"
+        <div role="button" tabindex="0"
           class="dh-section-toggle"
           data-action="toggleSection"
           data-section="${escapeHTML(sectionKey)}"
@@ -481,7 +514,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
             <span>${escapeHTML(title)}</span>
           </span>
           <span class="dh-section-count">${items.length}</span>
-        </button>
+        </div>
         <div class="dh-section-body">
           ${listHTML}
         </div>
@@ -511,7 +544,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         const loadoutSection = this._renderCollapsibleSection({
             sectionKey: "loadout",
             title: "Loadout",
-            icon: "fa-solid fa-cards-blank fa-clone",
+            icon: "fa-solid fa-clone",
             items: m.loadoutCards,
             actorUuid: m.uuid,
             isCollapsed: Boolean(cfg.collapsed?.loadout),
@@ -521,11 +554,21 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         const featuresSection = this._renderCollapsibleSection({
             sectionKey: "features",
             title: "Features",
-            icon: "fa-solid fa-sparkles fa-star",
+            icon: "fa-solid fa-star",
             items: m.features,
             actorUuid: m.uuid,
             isCollapsed: Boolean(cfg.collapsed?.features),
             emptyText: "No active features",
+        });
+
+        const inventorySection = this._renderCollapsibleSection({
+            sectionKey: "inventory",
+            title: "Inventory",
+            icon: "fa-solid fa-suitcase",
+            items: m.inventory,
+            actorUuid: m.uuid,
+            isCollapsed: Boolean(cfg.collapsed?.inventory),
+            emptyText: "No inventory items",
         });
 
         return `
@@ -544,7 +587,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
           </div>
           <div class="dh-pc-card-actions">
             ${debugBtn}
-            <button type="button" class="dh-icon-btn" data-action="inspectLoadout" data-uuid="${escapeHTML(m.uuid)}" title="Popout Full Loadout & Features">
+            <button type="button" class="dh-icon-btn" data-action="inspectLoadout" data-uuid="${escapeHTML(m.uuid)}" title="Popout Full Loadout, Features & Inventory">
               <i class="fa-solid fa-up-right-from-square"></i>
             </button>
             <button type="button" class="dh-icon-btn is-danger" data-action="removeActor" data-uuid="${escapeHTML(m.uuid)}" title="Remove from Tracker">
@@ -574,6 +617,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
 
         ${loadoutSection}
         ${featuresSection}
+        ${inventorySection}
       </article>
     `;
     }
@@ -735,7 +779,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
                     (item) => `
           <div style="border:1px solid var(--color-border-light-tertiary); border-radius:6px; padding:8px 10px; margin-bottom:8px; background:rgba(0,0,0,0.18);">
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
-              <img src="${escapeHTML(item.img)}" alt="" style="width:28px; height:28px; border-radius:4px; object-fit:cover; border:1px solid rgba(255,255,255,0.2);" />
+              <img src="${escapeHTML(item.img)}" alt="" style="width:28px; height:28px; min-width:28px; border-radius:4px; object-fit:cover; border:1px solid rgba(255,255,255,0.2);" />
               <div style="flex:1; min-width:0;">
                 <div style="font-weight:700; font-size:1.02em;">${escapeHTML(item.name)}</div>
                 <div style="font-size:0.82em; opacity:0.8;">${escapeHTML(item.subtitle)}</div>
@@ -750,12 +794,14 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         };
 
         const contentHTML =
-            renderGroup("Loadout", telemetry.loadoutCards) + renderGroup("Features", telemetry.features) ||
-            `<p>No active loadout items or features found on ${escapeHTML(actor.name)}.</p>`;
+            renderGroup("Loadout", telemetry.loadoutCards) +
+            renderGroup("Features", telemetry.features) +
+            renderGroup("Inventory", telemetry.inventory) ||
+            `<p>No active loadout items, features, or inventory found on ${escapeHTML(actor.name)}.</p>`;
 
         new foundry.applications.api.DialogV2({
             window: {
-                title: `${actor.name} — Loadout & Features`,
+                title: `${actor.name} — Loadout, Features & Inventory`,
                 icon: "fa-solid fa-layer-group",
                 resizable: true,
             },
@@ -771,7 +817,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         if (!actor) return;
 
         const telemetry = extractActorTelemetry(actor);
-        const allItems = [...telemetry.loadoutCards, ...telemetry.features];
+        const allItems = [...telemetry.loadoutCards, ...telemetry.features, ...telemetry.inventory];
         const item = allItems.find((i) => i.id === target.dataset.itemId);
         if (!item) return;
 
@@ -785,14 +831,14 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
             content: `
         <div style="display:flex; flex-direction:column; gap:10px;">
           <div style="display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--color-border-light-tertiary); padding-bottom:8px;">
-            <img src="${escapeHTML(item.img)}" alt="" style="width:36px; height:36px; border-radius:6px; object-fit:cover; border:1px solid rgba(255,255,255,0.2);" />
+            <img src="${escapeHTML(item.img)}" alt="" style="width:36px; height:36px; min-width:36px; border-radius:6px; object-fit:cover; border:1px solid rgba(255,255,255,0.2);" />
             <div style="flex:1;">
               <div style="font-weight:700; font-size:1.05em;">${escapeHTML(item.name)}</div>
               <div style="font-size:0.85em; opacity:0.82;">${escapeHTML(item.subtitle)}</div>
             </div>
             ${item.usageLabel ? `<span style="padding:2px 7px; border-radius:4px; font-weight:700; font-size:0.85em; background:rgba(212,175,55,0.25); color:#f2cc60;">${escapeHTML(item.usageLabel)}</span>` : ""}
           </div>
-          <div style="line-height:1.45;">${item.description}</div>
+          <div style="line-height:1.45; max-height:380px; overflow-y:auto;">${item.description}</div>
         </div>
       `,
             buttons: [{ action: "close", label: "Close", default: true }],
@@ -818,11 +864,20 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
 
     _injectStyles() {
         const styleId = `${CONFIG.appId}-styles`;
-        if (document.getElementById(styleId)) return;
+        document.getElementById(styleId)?.remove();
 
         const style = document.createElement("style");
         style.id = styleId;
         style.textContent = `
+      #${CONFIG.appId} {
+        max-height: 85vh;
+      }
+      #${CONFIG.appId} .window-content {
+        overflow-y: auto;
+        overflow-x: hidden;
+        min-height: 0;
+        scrollbar-gutter: stable;
+      }
       #${CONFIG.appId} .dh-po-container {
         display: flex;
         flex-direction: column;
@@ -901,6 +956,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         background: rgba(20, 20, 26, 0.78);
         border: 1px solid rgba(255, 255, 255, 0.12);
         transition: transform 0.12s ease, border-color 0.12s ease;
+        overflow: hidden;
       }
       #${CONFIG.appId} .dh-pc-card[draggable="true"] {
         cursor: grab;
@@ -920,11 +976,13 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       #${CONFIG.appId} .dh-pc-avatar {
         width: 42px;
         height: 42px;
+        min-width: 42px;
+        max-width: 42px;
         border-radius: 6px;
         object-fit: cover;
         border: 1px solid rgba(255, 255, 255, 0.22);
         cursor: pointer;
-        flex-shrink: 0;
+        flex: 0 0 42px;
       }
       #${CONFIG.appId} .dh-pc-identity {
         flex: 1;
@@ -1059,13 +1117,12 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         justify-content: space-between;
         align-items: center;
         width: 100%;
-        padding: 3px 6px;
+        padding: 4px 6px;
         border-radius: 4px;
-        border: 1px solid transparent;
         background: rgba(255, 255, 255, 0.04);
-        color: inherit;
         cursor: pointer;
-        font-size: 0.75rem;
+        user-select: none;
+        font-size: 0.74rem;
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.04em;
@@ -1090,7 +1147,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         font-size: 0.72rem;
       }
       #${CONFIG.appId} .dh-section-count {
-        padding: 0 6px;
+        padding: 1px 6px;
         border-radius: 999px;
         font-size: 0.7rem;
         background: rgba(255, 255, 255, 0.1);
@@ -1104,19 +1161,20 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         gap: 4px;
       }
 
-      /* Rich Capability / Card Entry Rows */
+      /* Rich Capability / Card / Inventory Entry Rows */
       #${CONFIG.appId} .dh-entry-row {
         display: flex;
         align-items: center;
         gap: 8px;
         width: 100%;
+        box-sizing: border-box;
         padding: 4px 6px;
         border-radius: 5px;
         background: rgba(255, 255, 255, 0.045);
         border: 1px solid rgba(255, 255, 255, 0.09);
-        color: inherit;
         cursor: pointer;
-        text-align: left;
+        user-select: none;
+        overflow: hidden;
         transition: background 0.1s ease, border-color 0.1s ease;
       }
       #${CONFIG.appId} .dh-entry-row.is-domainCard {
@@ -1124,6 +1182,12 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       }
       #${CONFIG.appId} .dh-entry-row.is-feature {
         border-left: 3px solid #58a6ff;
+      }
+      #${CONFIG.appId} .dh-entry-row.is-weapon,
+      #${CONFIG.appId} .dh-entry-row.is-armor,
+      #${CONFIG.appId} .dh-entry-row.is-consumable,
+      #${CONFIG.appId} .dh-entry-row.is-loot {
+        border-left: 3px solid #3fb950;
       }
       #${CONFIG.appId} .dh-entry-row:hover {
         background: rgba(255, 255, 255, 0.12);
@@ -1136,20 +1200,25 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         text-decoration: line-through;
       }
       #${CONFIG.appId} .dh-entry-img {
+        flex: 0 0 24px;
         width: 24px;
         height: 24px;
+        min-width: 24px;
+        max-width: 24px;
+        min-height: 24px;
+        max-height: 24px;
+        margin: 0;
+        border: 1px solid rgba(255, 255, 255, 0.18);
         border-radius: 4px;
         object-fit: cover;
-        border: 1px solid rgba(255, 255, 255, 0.18);
-        flex-shrink: 0;
         background: rgba(0, 0, 0, 0.35);
       }
       #${CONFIG.appId} .dh-entry-body {
         display: flex;
         flex-direction: column;
-        flex: 1;
+        flex: 1 1 auto;
         min-width: 0;
-        line-height: 1.2;
+        line-height: 1.25;
       }
       #${CONFIG.appId} .dh-entry-name {
         font-size: 0.8rem;
@@ -1166,6 +1235,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         text-overflow: ellipsis;
       }
       #${CONFIG.appId} .dh-entry-uses {
+        flex: 0 0 auto;
         padding: 2px 6px;
         border-radius: 4px;
         font-weight: 700;
@@ -1173,7 +1243,6 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         background: rgba(212, 175, 55, 0.22);
         border: 1px solid rgba(212, 175, 55, 0.45);
         color: #f2cc60;
-        flex-shrink: 0;
         font-variant-numeric: tabular-nums;
       }
       #${CONFIG.appId} .dh-po-muted {
