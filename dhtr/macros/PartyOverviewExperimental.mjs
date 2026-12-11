@@ -3,9 +3,9 @@
  * DAGGERHEART PARTY OVERVIEW — FOUNDRY VTT v14 (Foundryborn System v2.13+)
  * ============================================================================
  * - Read-only telemetry of tracked Actors (HP, Stress, Armor, Hope, Loadout, Features, Inventory).
- * - Persists ONLY macro configuration, tracked UUIDs, and UI collapse state on `game.user` flags.
+ * - Persists ONLY macro configuration, tracked UUIDs, view mode, and UI collapse state on `game.user` flags.
  * - Drag & Drop Actors from Sidebar or Tokens from Canvas to add.
- * - Drag cards horizontally to reorder when Sort Mode is set to "Manual".
+ * - Drag cards/rows to reorder when Sort Mode is set to "Manual".
  * ============================================================================
  */
 
@@ -25,6 +25,7 @@ const CONFIG = {
         actorUuids: [],       // Array of Actor UUIDs in manual order
         sortMode: "manual",   // "manual" | "alpha"
         onlineOnly: false,    // Filter to actors with at least one active non-GM owner
+        compactMode: false,   // Switch between Full cards (pips + sections) and Compact table (bars)
         collapsed: {          // Persisted collapsible section states
             loadout: false,
             features: false,
@@ -32,7 +33,7 @@ const CONFIG = {
         },
     },
 
-    // Debug Mode: Adds a "</>" button to each PC card that dumps Actor & Item schema to Console
+    // Debug Mode: Adds a "</>" button to each PC card/row that dumps Actor & Item schema to Console
     debugMode: true,
 
     // Daggerheart Rules & Item Type Config
@@ -326,6 +327,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         actions: {
             toggleSort: DaggerheartPartyOverviewApp.#onToggleSort,
             toggleOnline: DaggerheartPartyOverviewApp.#onToggleOnline,
+            toggleCompact: DaggerheartPartyOverviewApp.#onToggleCompact,
             toggleSection: DaggerheartPartyOverviewApp.#onToggleSection,
             removeActor: DaggerheartPartyOverviewApp.#onRemoveActor,
             openSheet: DaggerheartPartyOverviewApp.#onOpenSheet,
@@ -438,6 +440,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
 
     async _renderHTML(context, options) {
         const { cfg, members, totalCount, visibleCount } = context;
+        const isCompact = Boolean(cfg.compactMode);
 
         const toolbarHTML = `
       <header class="dh-po-toolbar">
@@ -451,6 +454,11 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
             <i class="fa-solid fa-user-check"></i>
             <span>Online Only</span>
           </button>
+
+          <button type="button" class="dh-po-btn ${isCompact ? "is-active" : ""}" data-action="toggleCompact" title="Switch between Full card view and Compact table view">
+            <i class="fa-solid ${isCompact ? "fa-table-cells-large" : "fa-table-list"}"></i>
+            <span>View: <strong>${isCompact ? "Compact" : "Full"}</strong></span>
+          </button>
         </div>
 
         <div class="dh-po-meta">
@@ -462,19 +470,115 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       </header>
     `;
 
-        const cardsHTML = members.length
-            ? members.map((m) => this._renderMemberCard(m, cfg)).join("")
-            : `<div class="dh-po-empty">
-           <i class="fa-solid fa-users-viewfinder"></i>
-           <p>${totalCount === 0
-                ? "Drag and drop PC Actors from the sidebar (or Tokens from the canvas) into this window."
-                : "No tracked characters match the active 'Online Only' filter."}</p>
-         </div>`;
+        let bodyHTML = "";
+        if (!members.length) {
+            bodyHTML = `
+        <div class="dh-po-empty">
+          <i class="fa-solid fa-users-viewfinder"></i>
+          <p>${totalCount === 0
+                    ? "Drag and drop PC Actors from the sidebar (or Tokens from the canvas) into this window."
+                    : "No tracked characters match the active 'Online Only' filter."}</p>
+        </div>`;
+        } else if (isCompact) {
+            bodyHTML = this._renderCompactTable(members, cfg);
+        } else {
+            bodyHTML = `<div class="dh-po-grid">${members.map((m) => this._renderMemberCard(m, cfg)).join("")}</div>`;
+        }
 
         const wrapper = document.createElement("div");
         wrapper.className = "dh-po-container";
-        wrapper.innerHTML = `${toolbarHTML}<div class="dh-po-grid">${cardsHTML}</div>`;
+        wrapper.innerHTML = `${toolbarHTML}${bodyHTML}`;
         return wrapper;
+    }
+
+    _renderHeaderBlock(m, { compact = false } = {}) {
+        const debugBtn = CONFIG.debugMode
+            ? `<button type="button" class="dh-icon-btn" data-action="debugDump" data-uuid="${escapeHTML(m.uuid)}" title="Dump Derived & Raw Schema to Console (F12)">
+           <i class="fa-solid fa-code"></i>
+         </button>`
+            : "";
+
+        return `
+      <div class="dh-pc-header ${compact ? "is-compact" : ""}">
+        <img class="dh-pc-avatar" src="${escapeHTML(m.img)}" alt="${escapeHTML(m.name)}" data-action="openSheet" data-uuid="${escapeHTML(m.uuid)}" title="Open Character Sheet" />
+        <div class="dh-pc-identity">
+          <div class="dh-pc-name-row">
+            <span class="dh-status-dot ${m.isPlayerOnline ? "is-online" : "is-offline"}" title="${m.isPlayerOnline ? `Online: ${escapeHTML(m.ownerNames)}` : "Player Offline"}"></span>
+            <a class="dh-pc-name" data-action="openSheet" data-uuid="${escapeHTML(m.uuid)}">${escapeHTML(m.name)}</a>
+          </div>
+          <div class="dh-pc-substats">
+            <span title="Evasion"><strong>Eva:</strong> ${escapeHTML(m.evasion)}</span>
+            <span title="Damage Thresholds (Major / Severe)"><strong>Thresh:</strong> ${escapeHTML(m.thresholds)}</span>
+          </div>
+        </div>
+        <div class="dh-pc-card-actions">
+          ${debugBtn}
+          <button type="button" class="dh-icon-btn" data-action="inspectLoadout" data-uuid="${escapeHTML(m.uuid)}" title="Popout Full Loadout, Features & Inventory">
+            <i class="fa-solid fa-up-right-from-square"></i>
+          </button>
+          <button type="button" class="dh-icon-btn is-danger" data-action="removeActor" data-uuid="${escapeHTML(m.uuid)}" title="Remove from Tracker">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+      </div>
+    `;
+    }
+
+    _renderCompactTable(members, cfg) {
+        const isDraggable = cfg.sortMode === "manual";
+
+        const renderBar = (current, max, cssClass, tooltipPrefix) => {
+            const safeMax = Math.max(0, Number(max ?? 0));
+            const safeCur = Math.max(0, Number(current ?? 0));
+            const pct = safeMax > 0 ? Math.min(100, Math.round((safeCur / safeMax) * 100)) : 0;
+            const label = safeMax > 0 ? `${safeCur}/${safeMax}` : `${safeCur}`;
+
+            return `
+        <div class="dh-bar-cell ${cssClass}" title="${escapeHTML(tooltipPrefix)}: ${escapeHTML(label)}">
+          <div class="dh-bar-fill" style="width: ${pct}%;"></div>
+          <span class="dh-bar-text">${escapeHTML(label)}</span>
+        </div>
+      `;
+        };
+
+        const rowsHTML = members
+            .map(
+                (m) => `
+        <div class="dh-compact-row dh-reorderable" data-uuid="${escapeHTML(m.uuid)}" ${isDraggable ? 'draggable="true"' : ""}>
+          <div class="dh-compact-col is-char">
+            ${this._renderHeaderBlock(m, { compact: true })}
+          </div>
+          <div class="dh-compact-col is-stat">
+            ${renderBar(m.hp.value, m.hp.max, "is-hp", "Marked HP")}
+          </div>
+          <div class="dh-compact-col is-stat">
+            ${renderBar(m.stress.value, m.stress.max, "is-stress", "Marked Stress")}
+          </div>
+          <div class="dh-compact-col is-stat">
+            ${renderBar(m.armor.value, m.armor.max, "is-armor", `Marked Armor (${m.armor.label})`)}
+          </div>
+          <div class="dh-compact-col is-stat">
+            ${renderBar(m.hope.value, m.hope.max, "is-hope", "Current Hope")}
+          </div>
+        </div>
+      `
+            )
+            .join("");
+
+        return `
+      <div class="dh-compact-table">
+        <div class="dh-compact-thead">
+          <div class="dh-compact-th is-char">Character</div>
+          <div class="dh-compact-th is-stat">HP</div>
+          <div class="dh-compact-th is-stat">Stress</div>
+          <div class="dh-compact-th is-stat">Armor</div>
+          <div class="dh-compact-th is-stat">Hope</div>
+        </div>
+        <div class="dh-compact-tbody">
+          ${rowsHTML}
+        </div>
+      </div>
+    `;
     }
 
     _renderItemEntry(actorUuid, item) {
@@ -535,12 +639,6 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
             return `<div class="dh-pip-row" title="${escapeHTML(tooltipPrefix)}: ${current} / ${max}">${pips}</div><span class="dh-po-num">${current}/${max}</span>`;
         };
 
-        const debugBtn = CONFIG.debugMode
-            ? `<button type="button" class="dh-icon-btn" data-action="debugDump" data-uuid="${escapeHTML(m.uuid)}" title="Dump Derived & Raw Schema to Console (F12)">
-           <i class="fa-solid fa-code"></i>
-         </button>`
-            : "";
-
         const loadoutSection = this._renderCollapsibleSection({
             sectionKey: "loadout",
             title: "Loadout",
@@ -572,29 +670,8 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         });
 
         return `
-      <article class="dh-pc-card" data-uuid="${escapeHTML(m.uuid)}" ${isDraggable ? 'draggable="true"' : ""}>
-        <div class="dh-pc-header">
-          <img class="dh-pc-avatar" src="${escapeHTML(m.img)}" alt="${escapeHTML(m.name)}" data-action="openSheet" data-uuid="${escapeHTML(m.uuid)}" title="Open Character Sheet" />
-          <div class="dh-pc-identity">
-            <div class="dh-pc-name-row">
-              <span class="dh-status-dot ${m.isPlayerOnline ? "is-online" : "is-offline"}" title="${m.isPlayerOnline ? `Online: ${escapeHTML(m.ownerNames)}` : "Player Offline"}"></span>
-              <a class="dh-pc-name" data-action="openSheet" data-uuid="${escapeHTML(m.uuid)}">${escapeHTML(m.name)}</a>
-            </div>
-            <div class="dh-pc-substats">
-              <span title="Evasion"><strong>Eva:</strong> ${escapeHTML(m.evasion)}</span>
-              <span title="Damage Thresholds (Major / Severe)"><strong>Thresh:</strong> ${escapeHTML(m.thresholds)}</span>
-            </div>
-          </div>
-          <div class="dh-pc-card-actions">
-            ${debugBtn}
-            <button type="button" class="dh-icon-btn" data-action="inspectLoadout" data-uuid="${escapeHTML(m.uuid)}" title="Popout Full Loadout, Features & Inventory">
-              <i class="fa-solid fa-up-right-from-square"></i>
-            </button>
-            <button type="button" class="dh-icon-btn is-danger" data-action="removeActor" data-uuid="${escapeHTML(m.uuid)}" title="Remove from Tracker">
-              <i class="fa-solid fa-xmark"></i>
-            </button>
-          </div>
-        </div>
+      <article class="dh-pc-card dh-reorderable" data-uuid="${escapeHTML(m.uuid)}" ${isDraggable ? 'draggable="true"' : ""}>
+        ${this._renderHeaderBlock(m)}
 
         <div class="dh-pc-resources">
           <div class="dh-res-row">
@@ -641,37 +718,37 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         dd.bind(this.element);
 
         if (this.userConfig.sortMode === "manual") {
-            const cards = this.element.querySelectorAll(".dh-pc-card[draggable='true']");
-            cards.forEach((card) => {
-                card.addEventListener("dragstart", (ev) => {
-                    this._draggedUuid = card.dataset.uuid;
-                    card.classList.add("is-dragging");
+            const items = this.element.querySelectorAll(".dh-reorderable[draggable='true']");
+            items.forEach((el) => {
+                el.addEventListener("dragstart", (ev) => {
+                    this._draggedUuid = el.dataset.uuid;
+                    el.classList.add("is-dragging");
                     ev.dataTransfer.effectAllowed = "move";
                     ev.dataTransfer.setData("text/plain", JSON.stringify({ type: "DHCardReorder", uuid: this._draggedUuid }));
                 });
 
-                card.addEventListener("dragend", () => {
+                el.addEventListener("dragend", () => {
                     this._draggedUuid = null;
-                    card.classList.remove("is-dragging");
-                    this.element.querySelectorAll(".dh-pc-card").forEach((c) => c.classList.remove("is-drag-over"));
+                    el.classList.remove("is-dragging");
+                    this.element.querySelectorAll(".dh-reorderable").forEach((c) => c.classList.remove("is-drag-over"));
                 });
 
-                card.addEventListener("dragover", (ev) => {
-                    if (!this._draggedUuid || this._draggedUuid === card.dataset.uuid) return;
+                el.addEventListener("dragover", (ev) => {
+                    if (!this._draggedUuid || this._draggedUuid === el.dataset.uuid) return;
                     ev.preventDefault();
-                    card.classList.add("is-drag-over");
+                    el.classList.add("is-drag-over");
                 });
 
-                card.addEventListener("dragleave", () => {
-                    card.classList.remove("is-drag-over");
+                el.addEventListener("dragleave", () => {
+                    el.classList.remove("is-drag-over");
                 });
 
-                card.addEventListener("drop", async (ev) => {
-                    if (!this._draggedUuid || this._draggedUuid === card.dataset.uuid) return;
+                el.addEventListener("drop", async (ev) => {
+                    if (!this._draggedUuid || this._draggedUuid === el.dataset.uuid) return;
                     ev.preventDefault();
                     ev.stopPropagation();
 
-                    const targetUuid = card.dataset.uuid;
+                    const targetUuid = el.dataset.uuid;
                     const list = [...this.userConfig.actorUuids];
                     const fromIdx = list.indexOf(this._draggedUuid);
                     const toIdx = list.indexOf(targetUuid);
@@ -727,6 +804,10 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
 
     static async #onToggleOnline() {
         await this.updateUserConfig({ onlineOnly: !this.userConfig.onlineOnly });
+    }
+
+    static async #onToggleCompact() {
+        await this.updateUserConfig({ compactMode: !this.userConfig.compactMode });
     }
 
     static async #onToggleSection(event, target) {
@@ -897,6 +978,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       }
       #${CONFIG.appId} .dh-po-controls {
         display: flex;
+        flex-wrap: wrap;
         gap: 6px;
       }
       #${CONFIG.appId} .dh-po-btn {
@@ -958,20 +1040,23 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         transition: transform 0.12s ease, border-color 0.12s ease;
         overflow: hidden;
       }
-      #${CONFIG.appId} .dh-pc-card[draggable="true"] {
+      #${CONFIG.appId} .dh-reorderable[draggable="true"] {
         cursor: grab;
       }
-      #${CONFIG.appId} .dh-pc-card.is-dragging {
+      #${CONFIG.appId} .dh-reorderable.is-dragging {
         opacity: 0.45;
       }
-      #${CONFIG.appId} .dh-pc-card.is-drag-over {
+      #${CONFIG.appId} .dh-reorderable.is-drag-over {
         border-color: #d4af37;
         box-shadow: 0 0 0 1px #d4af37;
       }
+
+      /* Shared Character Header Block (Used in Full Cards & Compact Table Rows) */
       #${CONFIG.appId} .dh-pc-header {
         display: flex;
         align-items: center;
         gap: 8px;
+        min-width: 0;
       }
       #${CONFIG.appId} .dh-pc-avatar {
         width: 42px;
@@ -983,6 +1068,13 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         border: 1px solid rgba(255, 255, 255, 0.22);
         cursor: pointer;
         flex: 0 0 42px;
+      }
+      #${CONFIG.appId} .dh-pc-header.is-compact .dh-pc-avatar {
+        width: 34px;
+        height: 34px;
+        min-width: 34px;
+        max-width: 34px;
+        flex: 0 0 34px;
       }
       #${CONFIG.appId} .dh-pc-identity {
         flex: 1;
@@ -1014,6 +1106,9 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         text-overflow: ellipsis;
         cursor: pointer;
       }
+      #${CONFIG.appId} .dh-pc-header.is-compact .dh-pc-name {
+        font-size: 0.92rem;
+      }
       #${CONFIG.appId} .dh-pc-name:hover {
         text-decoration: underline;
       }
@@ -1024,10 +1119,15 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         opacity: 0.85;
         margin-top: 2px;
       }
+      #${CONFIG.appId} .dh-pc-header.is-compact .dh-pc-substats {
+        font-size: 0.74rem;
+        gap: 8px;
+      }
       #${CONFIG.appId} .dh-pc-card-actions {
         display: flex;
         gap: 3px;
-        align-self: flex-start;
+        align-self: center;
+        flex-shrink: 0;
       }
       #${CONFIG.appId} .dh-icon-btn {
         width: 24px;
@@ -1050,6 +1150,91 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         background: rgba(218, 54, 51, 0.35);
         color: #ff7b72;
       }
+
+      /* Compact Mode Aligned Table & Progress Bars */
+      #${CONFIG.appId} .dh-compact-table {
+        display: flex;
+        flex-direction: column;
+        border-radius: 8px;
+        overflow-x: auto;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(20, 20, 26, 0.78);
+      }
+      #${CONFIG.appId} .dh-compact-thead,
+      #${CONFIG.appId} .dh-compact-row {
+        display: grid;
+        grid-template-columns: minmax(250px, 2.2fr) repeat(4, minmax(84px, 1fr));
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+      }
+      #${CONFIG.appId} .dh-compact-thead {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: rgba(12, 12, 16, 0.94);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+        font-size: 0.75rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        opacity: 0.9;
+      }
+      #${CONFIG.appId} .dh-compact-th.is-stat {
+        text-align: center;
+      }
+      #${CONFIG.appId} .dh-compact-row {
+        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+        transition: background 0.1s ease, border-color 0.1s ease;
+      }
+      #${CONFIG.appId} .dh-compact-row:last-child {
+        border-bottom: none;
+      }
+      #${CONFIG.appId} .dh-compact-row:hover {
+        background: rgba(255, 255, 255, 0.04);
+      }
+      #${CONFIG.appId} .dh-bar-cell {
+        position: relative;
+        height: 24px;
+        border-radius: 5px;
+        overflow: hidden;
+        background: rgba(0, 0, 0, 0.42);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #${CONFIG.appId} .dh-bar-fill {
+        position: absolute;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        transition: width 0.2s ease;
+        pointer-events: none;
+      }
+      #${CONFIG.appId} .dh-bar-cell.is-hp .dh-bar-fill {
+        background: rgba(218, 54, 51, 0.75);
+      }
+      #${CONFIG.appId} .dh-bar-cell.is-stress .dh-bar-fill {
+        background: rgba(137, 87, 229, 0.75);
+      }
+      #${CONFIG.appId} .dh-bar-cell.is-armor .dh-bar-fill {
+        background: rgba(56, 139, 253, 0.75);
+      }
+      #${CONFIG.appId} .dh-bar-cell.is-hope .dh-bar-fill {
+        background: rgba(212, 175, 55, 0.75);
+      }
+      #${CONFIG.appId} .dh-bar-text {
+        position: relative;
+        z-index: 1;
+        font-variant-numeric: tabular-nums;
+        font-weight: 700;
+        font-size: 0.8rem;
+        color: #ffffff;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+      }
+
+      /* Full Card Resources (Pips) */
       #${CONFIG.appId} .dh-pc-resources {
         display: flex;
         flex-direction: column;
