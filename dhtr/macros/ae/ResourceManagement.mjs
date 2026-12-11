@@ -1,6 +1,8 @@
 /**
  * Daggerheart Party Inventory & Wealth Observer
  * Foundry VTT v14+ (ApplicationV2 + DialogV2)
+ *
+ * suggested icon: icons/containers/chest/chest-reinforced-steel-red.webp
  */
 
 const CONFIG = {
@@ -20,7 +22,7 @@ const CONFIG = {
 
     // ChatMessage report formatting & labels
     chatReport: {
-        characterColumnLabel: "Name",
+        characterColumnLabel: "#",
         heldItemsColumnLabel: "Held Items",
         quantityColumnLabel: "∑",
         totalRowLabel: "∑",
@@ -44,13 +46,196 @@ const CONFIG = {
     // Window UI defaults
     windowTitle: "Daggerheart Party Inventory Observer",
     windowId: "dh-party-inventory-observer",
+    styleId: "dh-party-inventory-observer-styles",
     windowWidth: 850,
     windowHeight: 680
 };
 
 // ---------------------------------------------------------------------------
-// Helpers: Persistence, Normalization & Currency
+// Helpers: Styles, Persistence, Normalization & Currency
 // ---------------------------------------------------------------------------
+
+function ensureStylesInjected() {
+    if (document.getElementById(CONFIG.styleId)) return;
+
+    const style = document.createElement("style");
+    style.id = CONFIG.styleId;
+    style.textContent = `
+      .dh-obs-root {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        height: 100%;
+        padding: 10px;
+        box-sizing: border-box;
+        font-size: 13px;
+      }
+      .dh-obs-top {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px;
+        border: 1px dashed var(--color-border-light-tertiary, #7a7971);
+        border-radius: 6px;
+        background: rgba(0, 0, 0, 0.08);
+      }
+      .dh-obs-top.drag-hover {
+        border-color: var(--color-shadow-primary, #ff6400);
+        background: rgba(255, 100, 0, 0.12);
+      }
+      .dh-input-row {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .dh-input-row input[type="text"] {
+        flex: 1;
+      }
+      .dh-actor-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 2px;
+      }
+      .dh-actor-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 8px;
+        border-radius: 14px;
+        background: rgba(0, 0, 0, 0.22);
+        border: 1px solid rgba(255, 255, 255, 0.15);
+      }
+      .dh-actor-chip img {
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        object-fit: cover;
+        border: none;
+      }
+      .dh-money-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 6px 10px;
+        border-radius: 6px;
+        background: rgba(216, 195, 158, 0.12);
+        border: 1px solid rgba(216, 195, 158, 0.32);
+      }
+      .dh-money-totals {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      .dh-money-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-weight: 600;
+      }
+      .dh-icon-btn {
+        background: none;
+        border: none;
+        padding: 2px 4px;
+        cursor: pointer;
+        color: inherit;
+        opacity: 0.78;
+        line-height: 1;
+      }
+      .dh-icon-btn:hover {
+        opacity: 1;
+        color: #ff9d4d;
+      }
+      .dh-obs-columns {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        flex: 1;
+        min-height: 0;
+      }
+      .dh-panel {
+        display: flex;
+        flex-direction: column;
+        border: 1px solid rgba(255, 255, 255, 0.15);
+        border-radius: 6px;
+        background: rgba(0, 0, 0, 0.06);
+        min-height: 0;
+      }
+      .dh-panel-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 8px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+        font-weight: bold;
+      }
+      .dh-panel-subbar {
+        padding: 4px 8px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .dh-panel-list {
+        flex: 1;
+        overflow-y: auto;
+        padding: 4px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .dh-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 4px 6px;
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.04);
+      }
+      .dh-row:hover {
+        background: rgba(255, 255, 255, 0.09);
+      }
+      .dh-row-main {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: 1;
+        min-width: 0;
+      }
+      .dh-truncate {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .dh-badge {
+        font-size: 11px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.12);
+        opacity: 0.85;
+        flex-shrink: 0;
+      }
+      .dh-group-link {
+        cursor: pointer;
+        font-weight: 600;
+        text-decoration: underline dotted;
+      }
+      .dh-group-link:hover {
+        color: #ff9d4d;
+      }
+      .dh-muted {
+        opacity: 0.65;
+        font-style: italic;
+        padding: 8px 4px;
+      }
+    `;
+    document.head.appendChild(style);
+}
 
 function getPersistedState() {
     const raw = game.user.getFlag(CONFIG.flagScope, CONFIG.flagKey);
@@ -61,10 +246,15 @@ function getPersistedState() {
 }
 
 async function savePersistedState(state) {
-    await game.user.setFlag(CONFIG.flagScope, CONFIG.flagKey, {
-        actorIds: [...new Set(state.actorIds)],
-        groups: state.groups
-    });
+    try {
+        await game.user.setFlag(CONFIG.flagScope, CONFIG.flagKey, {
+            actorIds: [...new Set(state.actorIds)],
+            groups: state.groups
+        });
+    } catch (err) {
+        console.error("DHInventoryObserver | Failed to save persisted state:", err);
+        ui.notifications.error("Failed to save Party Inventory state. Check console for details.");
+    }
 }
 
 function normalizeItemName(name) {
@@ -88,7 +278,10 @@ function buildItemMatcher(item) {
 function getItemQuantity(item) {
     for (const path of CONFIG.quantityPaths) {
         const val = foundry.utils.getProperty(item, path);
-        if (typeof val === "number" && !Number.isNaN(val)) return val;
+        if (val !== null && val !== undefined && val !== "" && typeof val !== "boolean") {
+            const num = Number(val);
+            if (Number.isFinite(num)) return num;
+        }
     }
     return 1;
 }
@@ -124,6 +317,12 @@ function getActiveDenominations(actors) {
     });
 }
 
+function isActorOwnerOnline(actor) {
+    return game.users.some(
+        (u) => !u.isGM && u.active && actor.testUserPermission(u, "OWNER")
+    );
+}
+
 function getActorTooltip(actor) {
     if (!CONFIG.chatReport.showOwnerInTooltip) return actor.name;
 
@@ -138,7 +337,7 @@ function renderActorThumbnail(actor) {
     const size = CONFIG.chatReport.thumbnailSizePx ?? 30;
     const tooltip = escapeHtml(getActorTooltip(actor));
     const src = escapeHtml(actor.img || "icons/svg/mystery-man.svg");
-    return `<img src="${src}" alt="${escapeHtml(actor.name)}" title="${tooltip}" style="width:${size}px; height:${size}px; border-radius:5px; object-fit:cover; border:1px solid rgba(216,195,158,0.45); vertical-align:middle; display:inline-block;" />`;
+    return `<img src="${src}" alt="${escapeHtml(actor.name)}" title="${tooltip}" style="width:${size}px; height:${size}px; min-width:${size}px; min-height:${size}px; aspect-ratio:1/1; border-radius:4px; object-fit:cover; object-position:center; border:1px solid rgba(216,195,158,0.45); display:block; margin:0 auto;" />`;
 }
 
 function escapeHtml(str) {
@@ -259,7 +458,7 @@ function buildPolishedChatCard({ title, subtitle, badgeText, columns, rows, foot
     const headerCells = columns
         .map(
             (col, idx) =>
-                `<th style="padding: 5px 6px; text-align: ${idx === 0 ? "left" : "right"}; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #d8c39e; border-bottom: 1px solid rgba(216,195,158,0.3);">${escapeHtml(col)}</th>`
+                `<th style="padding: 5px 6px; text-align: ${idx === 0 ? "center" : "right"}; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #d8c39e; border-bottom: 1px solid rgba(216,195,158,0.3);">${escapeHtml(col)}</th>`
         )
         .join("");
 
@@ -270,7 +469,7 @@ function buildPolishedChatCard({ title, subtitle, badgeText, columns, rows, foot
         ${cells
                     .map(
                         (cell, cIdx) =>
-                            `<td style="padding: 4px 6px; text-align: ${cIdx === 0 ? "left" : "right"}; vertical-align: middle; border-bottom: 1px solid rgba(255,255,255,0.06);">${cell}</td>`
+                            `<td style="padding: 4px 6px; text-align: ${cIdx === 0 ? "center" : "right"}; vertical-align: middle; border-bottom: 1px solid rgba(255,255,255,0.06);">${cell}</td>`
                     )
                     .join("")}
       </tr>
@@ -285,7 +484,7 @@ function buildPolishedChatCard({ title, subtitle, badgeText, columns, rows, foot
           ${footerRow
             .map(
                 (cell, cIdx) =>
-                    `<td style="padding: 6px; text-align: ${cIdx === 0 ? "left" : "right"}; vertical-align: middle; border-top: 1px solid rgba(216,195,158,0.45); color: #f5e6c8;">${cell}</td>`
+                    `<td style="padding: 6px; text-align: ${cIdx === 0 ? "center" : "right"}; vertical-align: middle; border-top: 1px solid rgba(216,195,158,0.45); color: #f5e6c8;">${cell}</td>`
             )
             .join("")}
         </tr>
@@ -367,6 +566,7 @@ class DHInventoryObserverApp extends ApplicationV2 {
         super(options);
         this._selectedGroupIds = new Set();
         this._itemFilter = "";
+        this._hookIds = [];
         this._dragDrop = new foundry.applications.ux.DragDrop({
             dropSelector: ".dh-drop-zone",
             callbacks: {
@@ -386,9 +586,31 @@ class DHInventoryObserverApp extends ApplicationV2 {
             .sort((a, b) => a.name.localeCompare(b.name));
     }
 
+    _getAllowedItemTypesSet() {
+        return Array.isArray(CONFIG.includedItemTypes) && CONFIG.includedItemTypes.length > 0
+            ? new Set(CONFIG.includedItemTypes)
+            : null;
+    }
+
+    _getFilteredActorItems(actor) {
+        const allowedTypes = this._getAllowedItemTypesSet();
+        const items = [];
+        for (const item of actor.items) {
+            if (allowedTypes && !allowedTypes.has(item.type)) continue;
+            items.push(item);
+        }
+        return items;
+    }
+
     _buildViewData() {
         const state = getPersistedState();
         const actors = this._getSortedActors(state.actorIds);
+
+        // Prune stale group selections
+        const validGroupIds = new Set(state.groups.map((g) => g.id));
+        for (const id of this._selectedGroupIds) {
+            if (!validGroupIds.has(id)) this._selectedGroupIds.delete(id);
+        }
 
         // Currency summary across tracked actors
         const activeDenoms = CONFIG.currency.enabled ? getActiveDenominations(actors) : [];
@@ -411,17 +633,11 @@ class DHInventoryObserverApp extends ApplicationV2 {
             }
         }
 
-        // Scan all items across tracked Actors
+        // Scan filtered items across tracked Actors
         const catalogMap = new Map();
-        const allowedTypes =
-            Array.isArray(CONFIG.includedItemTypes) && CONFIG.includedItemTypes.length > 0
-                ? new Set(CONFIG.includedItemTypes)
-                : null;
 
         for (const actor of actors) {
-            for (const item of actor.items) {
-                if (allowedTypes && !allowedTypes.has(item.type)) continue;
-
+            for (const item of this._getFilteredActorItems(actor)) {
                 const matcher = buildItemMatcher(item);
                 const qty = getItemQuantity(item);
 
@@ -443,14 +659,14 @@ class DHInventoryObserverApp extends ApplicationV2 {
             a.sampleName.localeCompare(b.sampleName)
         );
 
-        // Live totals for each observed group
+        // Live totals for each observed group (using the same item type filter)
         const groupsWithCounts = state.groups.map((group) => {
             const matcherKeys = new Set(group.matchers.map((m) => m.key));
             let totalQty = 0;
             let stackCount = 0;
 
             for (const actor of actors) {
-                for (const item of actor.items) {
+                for (const item of this._getFilteredActorItems(actor)) {
                     const m = buildItemMatcher(item);
                     if (matcherKeys.has(m.key)) {
                         totalQty += getItemQuantity(item);
@@ -477,199 +693,17 @@ class DHInventoryObserverApp extends ApplicationV2 {
     }
 
     /* -------------------------------------------- */
-    /* Rendering                                    */
+    /* Rendering & Lifecycle                        */
     /* -------------------------------------------- */
 
     async _renderHTML(_context, _options) {
+        ensureStylesInjected();
         const data = this._buildViewData();
         const filterLower = this._itemFilter.toLowerCase();
-
-        const filteredCatalog = filterLower
-            ? data.catalog.filter(
-                (c) =>
-                    c.sampleName.toLowerCase().includes(filterLower) ||
-                    c.type.toLowerCase().includes(filterLower)
-            )
-            : data.catalog;
 
         const container = document.createElement("div");
         container.className = "dh-obs-root";
         container.innerHTML = `
-      <style>
-        .dh-obs-root {
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-          height: 100%;
-          padding: 10px;
-          box-sizing: border-box;
-          font-size: 13px;
-        }
-        .dh-obs-top {
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-          padding: 8px;
-          border: 1px dashed var(--color-border-light-tertiary, #7a7971);
-          border-radius: 6px;
-          background: rgba(0, 0, 0, 0.08);
-        }
-        .dh-obs-top.drag-hover {
-          border-color: var(--color-shadow-primary, #ff6400);
-          background: rgba(255, 100, 0, 0.12);
-        }
-        .dh-input-row {
-          display: flex;
-          gap: 6px;
-          align-items: center;
-        }
-        .dh-input-row input[type="text"] {
-          flex: 1;
-        }
-        .dh-actor-chips {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 6px;
-          margin-top: 2px;
-        }
-        .dh-actor-chip {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          padding: 3px 8px;
-          border-radius: 14px;
-          background: rgba(0, 0, 0, 0.22);
-          border: 1px solid rgba(255, 255, 255, 0.15);
-        }
-        .dh-actor-chip img {
-          width: 18px;
-          height: 18px;
-          border-radius: 50%;
-          object-fit: cover;
-          border: none;
-        }
-        .dh-money-bar {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          flex-wrap: wrap;
-          gap: 8px;
-          padding: 6px 10px;
-          border-radius: 6px;
-          background: rgba(216, 195, 158, 0.12);
-          border: 1px solid rgba(216, 195, 158, 0.32);
-        }
-        .dh-money-totals {
-          display: flex;
-          align-items: center;
-          flex-wrap: wrap;
-          gap: 12px;
-        }
-        .dh-money-pill {
-          display: inline-flex;
-          align-items: center;
-          gap: 5px;
-          font-weight: 600;
-        }
-        .dh-icon-btn {
-          background: none;
-          border: none;
-          padding: 2px 4px;
-          cursor: pointer;
-          color: inherit;
-          opacity: 0.78;
-          line-height: 1;
-        }
-        .dh-icon-btn:hover {
-          opacity: 1;
-          color: #ff9d4d;
-        }
-        .dh-obs-columns {
-          display: grid;
-          grid-template-columns: 1fr 1fr;
-          gap: 10px;
-          flex: 1;
-          min-height: 0;
-        }
-        .dh-panel {
-          display: flex;
-          flex-direction: column;
-          border: 1px solid rgba(255, 255, 255, 0.15);
-          border-radius: 6px;
-          background: rgba(0, 0, 0, 0.06);
-          min-height: 0;
-        }
-        .dh-panel-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          gap: 6px;
-          padding: 6px 8px;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-          font-weight: bold;
-        }
-        .dh-panel-subbar {
-          padding: 4px 8px;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-          display: flex;
-          gap: 6px;
-          align-items: center;
-        }
-        .dh-panel-list {
-          flex: 1;
-          overflow-y: auto;
-          padding: 4px 8px;
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-        .dh-row {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 6px;
-          padding: 4px 6px;
-          border-radius: 4px;
-          background: rgba(255, 255, 255, 0.04);
-        }
-        .dh-row:hover {
-          background: rgba(255, 255, 255, 0.09);
-        }
-        .dh-row-main {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          flex: 1;
-          min-width: 0;
-        }
-        .dh-truncate {
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-        }
-        .dh-badge {
-          font-size: 11px;
-          padding: 1px 5px;
-          border-radius: 4px;
-          background: rgba(255, 255, 255, 0.12);
-          opacity: 0.85;
-          flex-shrink: 0;
-        }
-        .dh-group-link {
-          cursor: pointer;
-          font-weight: 600;
-          text-decoration: underline dotted;
-        }
-        .dh-group-link:hover {
-          color: #ff9d4d;
-        }
-        .dh-muted {
-          opacity: 0.65;
-          font-style: italic;
-          padding: 8px 4px;
-        }
-      </style>
-
       <!-- Top Drop Zone & Actor/Folder ID Input -->
       <div class="dh-obs-top dh-drop-zone">
         <div class="dh-input-row">
@@ -755,18 +789,26 @@ class DHInventoryObserverApp extends ApplicationV2 {
               style="width: 100%;"
             />
           </div>
-          <div class="dh-panel-list">
-            ${filteredCatalog.length === 0
-                ? `<div class="dh-muted">No matching items found on tracked actors.</div>`
-                : filteredCatalog
+          <div class="dh-panel-list dh-catalog-list">
+            ${data.catalog.length === 0
+                ? `<div class="dh-muted">No items found on tracked actors.</div>`
+                : data.catalog
                     .map((item) => {
                         const isObserved = Boolean(item.observedGroup);
+                        const matchesFilter =
+                            !filterLower ||
+                            item.sampleName.toLowerCase().includes(filterLower) ||
+                            item.type.toLowerCase().includes(filterLower);
                         const groupNote =
                             item.observedGroup && item.observedGroup.matchers.length > 1
                                 ? ` <span class="dh-badge" title="Grouped under ${escapeHtml(item.observedGroup.label)}">in: ${escapeHtml(item.observedGroup.label)}</span>`
                                 : "";
                         return `
-                        <label class="dh-row" style="cursor: pointer;">
+                        <label
+                          class="dh-row dh-catalog-row"
+                          data-search-text="${escapeHtml(`${item.sampleName} ${item.type}`.toLowerCase())}"
+                          style="cursor: pointer; ${matchesFilter ? "" : "display: none;"}"
+                        >
                           <div class="dh-row-main">
                             <input
                               type="checkbox"
@@ -785,6 +827,7 @@ class DHInventoryObserverApp extends ApplicationV2 {
                     })
                     .join("")
             }
+            <div class="dh-muted dh-filter-empty" style="display: none;">No matching items found.</div>
           </div>
         </div>
 
@@ -794,6 +837,7 @@ class DHInventoryObserverApp extends ApplicationV2 {
             <span><i class="fa-solid fa-eye"></i> Observed Items & Groups (${data.groups.length})</span>
             <button
               type="button"
+              class="dh-merge-btn"
               data-action="mergeSelectedGroups"
               ${this._selectedGroupIds.size < 2 ? "disabled" : ""}
               title="Select 2 or more observed entries below to merge them into one counted group"
@@ -883,9 +927,32 @@ class DHInventoryObserverApp extends ApplicationV2 {
         content.replaceChildren(result);
     }
 
-    _onRender(_context, _options) {
+    _onFirstRender(_context, _options) {
+        // Bind DragDrop once on the persistent outer ApplicationV2 element
         this._dragDrop.bind(this.element);
 
+        // Subscribe to live Actor and Item updates so counts stay accurate in real time
+        const onActorChange = (actor) => {
+            const { actorIds } = getPersistedState();
+            if (actorIds.includes(actor.id)) this.render();
+        };
+        const onItemChange = (item) => {
+            const parentActor = item.parent;
+            if (!parentActor || parentActor.documentName !== "Actor") return;
+            const { actorIds } = getPersistedState();
+            if (actorIds.includes(parentActor.id)) this.render();
+        };
+
+        this._hookIds = [
+            ["updateActor", Hooks.on("updateActor", onActorChange)],
+            ["deleteActor", Hooks.on("deleteActor", onActorChange)],
+            ["createItem", Hooks.on("createItem", onItemChange)],
+            ["updateItem", Hooks.on("updateItem", onItemChange)],
+            ["deleteItem", Hooks.on("deleteItem", onItemChange)]
+        ];
+    }
+
+    _onRender(_context, _options) {
         const dropZone = this.element.querySelector(".dh-drop-zone");
         if (dropZone) {
             dropZone.addEventListener("dragenter", () => dropZone.classList.add("drag-hover"));
@@ -902,26 +969,51 @@ class DHInventoryObserverApp extends ApplicationV2 {
         });
 
         const filterInput = this.element.querySelector(".dh-item-filter");
+        const applyCatalogFilter = () => {
+            const term = this._itemFilter.toLowerCase();
+            const rows = this.element.querySelectorAll(".dh-catalog-row");
+            let visibleCount = 0;
+
+            for (const row of rows) {
+                const haystack = row.dataset.searchText ?? "";
+                const show = !term || haystack.includes(term);
+                row.style.display = show ? "" : "none";
+                if (show) visibleCount += 1;
+            }
+
+            const emptyNote = this.element.querySelector(".dh-filter-empty");
+            if (emptyNote) {
+                emptyNote.style.display = rows.length > 0 && visibleCount === 0 ? "" : "none";
+            }
+        };
+
         filterInput?.addEventListener("input", (ev) => {
             this._itemFilter = ev.currentTarget.value;
-            const cursorPos = ev.currentTarget.selectionStart;
-            this.render({ force: true }).then(() => {
-                const nextInput = this.element.querySelector(".dh-item-filter");
-                if (nextInput) {
-                    nextInput.focus();
-                    nextInput.setSelectionRange(cursorPos, cursorPos);
-                }
-            });
+            applyCatalogFilter();
         });
+        applyCatalogFilter();
 
         for (const cb of this.element.querySelectorAll(".dh-group-select")) {
             cb.addEventListener("change", (ev) => {
                 const gid = ev.currentTarget.dataset.groupId;
                 if (ev.currentTarget.checked) this._selectedGroupIds.add(gid);
                 else this._selectedGroupIds.delete(gid);
-                this.render({ force: true });
+
+                const mergeBtn = this.element.querySelector(".dh-merge-btn");
+                if (mergeBtn) {
+                    mergeBtn.disabled = this._selectedGroupIds.size < 2;
+                    mergeBtn.innerHTML = `<i class="fa-solid fa-object-group"></i> Merge Selected (${this._selectedGroupIds.size})`;
+                }
             });
         }
+    }
+
+    async _onClose(options) {
+        for (const [hookName, id] of this._hookIds) {
+            Hooks.off(hookName, id);
+        }
+        this._hookIds = [];
+        return super._onClose(options);
     }
 
     /* -------------------------------------------- */
@@ -1020,15 +1112,17 @@ class DHInventoryObserverApp extends ApplicationV2 {
     /* Report Data Builders                         */
     /* -------------------------------------------- */
 
-    _buildGroupBreakdown(group) {
+    _buildGroupBreakdown(group, includedActorIds = null) {
         const state = getPersistedState();
         const matcherKeys = new Set(group.matchers.map((m) => m.key));
-        const actors = this._getSortedActors(state.actorIds);
+        const filterSet = includedActorIds ? new Set(includedActorIds) : null;
+        const actors = this._getSortedActors(state.actorIds).filter(
+            (a) => !filterSet || filterSet.has(a.id)
+        );
 
         let grandTotalQty = 0;
         let grandTotalStacks = 0;
 
-        // Aggregate quantities per matcher kind across the whole party for the Total row
         const kindTotalsMap = new Map();
         for (const m of group.matchers) {
             kindTotalsMap.set(m.key, { label: m.sampleName, qty: 0 });
@@ -1039,7 +1133,7 @@ class DHInventoryObserverApp extends ApplicationV2 {
             let actorStacks = 0;
             const matchedDetails = [];
 
-            for (const item of actor.items) {
+            for (const item of this._getFilteredActorItems(actor)) {
                 const m = buildItemMatcher(item);
                 if (matcherKeys.has(m.key)) {
                     const qty = getItemQuantity(item);
@@ -1063,15 +1157,24 @@ class DHInventoryObserverApp extends ApplicationV2 {
             };
         });
 
-        const totalKindDetails = Array.from(kindTotalsMap.values()).map((k) =>
-            k.qty > 1 ? `${k.label} (×${k.qty})` : `${k.label} (×${k.qty})`
+        const totalKindDetails = Array.from(kindTotalsMap.values()).map(
+            (k) => `${k.label} (×${k.qty})`
         );
 
         return { actors, perActor, grandTotalQty, grandTotalStacks, totalKindDetails };
     }
 
-    async _postGroupToChat(group) {
-        const { actors, perActor, grandTotalQty, totalKindDetails } = this._buildGroupBreakdown(group);
+    async _postGroupToChat(group, includedActorIds = null) {
+        const { actors, perActor, grandTotalQty, totalKindDetails } = this._buildGroupBreakdown(
+            group,
+            includedActorIds
+        );
+
+        if (actors.length === 0) {
+            ui.notifications.warn("No characters selected to include in the chat report.");
+            return;
+        }
+
         const whisperChoice = await promptWhisperRecipients(`Post "${group.label}" to Chat`);
         if (!whisperChoice) return;
 
@@ -1114,7 +1217,7 @@ class DHInventoryObserverApp extends ApplicationV2 {
                 CONFIG.chatReport.heldItemsColumnLabel,
                 CONFIG.chatReport.quantityColumnLabel
             ],
-            rows: rows.length > 0 ? rows : [[`<em>No tracked characters</em>`, "", "0"]],
+            rows,
             footerRow: [
                 escapeHtml(CONFIG.chatReport.totalRowLabel),
                 totalKindsHtml,
@@ -1198,19 +1301,40 @@ class DHInventoryObserverApp extends ApplicationV2 {
         const group = state.groups.find((g) => g.id === groupId);
         if (!group) return;
 
-        const { perActor, grandTotalQty, grandTotalStacks, totalKindDetails } =
-            this._buildGroupBreakdown(group);
+        const { perActor } = this._buildGroupBreakdown(group);
+        const onlineIds = perActor
+            .filter((entry) => isActorOwnerOnline(entry.actor))
+            .map((entry) => entry.actor.id);
+
+        // Fallback to all actors if none have an online player owner (e.g. GM prep or offline session)
+        const selectedIds = new Set(
+            onlineIds.length > 0 ? onlineIds : perActor.map((entry) => entry.actor.id)
+        );
 
         const rowsHtml = perActor
             .map((entry) => {
+                const isChecked = selectedIds.has(entry.actor.id);
+                const hasOnlineOwner = isActorOwnerOnline(entry.actor);
+                const onlineDot = hasOnlineOwner
+                    ? `<span title="Owning player is online" style="display:inline-block; width:7px; height:7px; border-radius:50%; background:#43b581; margin-left:4px;"></span>`
+                    : `<span title="Owning player is offline or GM-only" style="display:inline-block; width:7px; height:7px; border-radius:50%; background:#747f8d; opacity:0.5; margin-left:4px;"></span>`;
                 const breakdown =
                     entry.details.length > 0
                         ? escapeHtml(entry.details.join(", "))
                         : `<span style="opacity:0.5;">—</span>`;
 
                 return `
-          <tr>
-            <td><strong>${escapeHtml(entry.actor.name)}</strong></td>
+          <tr data-actor-row="${escapeHtml(entry.actor.id)}" style="${isChecked ? "" : "opacity: 0.55;"}">
+            <td style="text-align: center; width: 28px;">
+              <input
+                type="checkbox"
+                class="dh-report-actor-cb"
+                value="${escapeHtml(entry.actor.id)}"
+                ${isChecked ? "checked" : ""}
+                title="Include ${escapeHtml(entry.actor.name)} in chat report"
+              />
+            </td>
+            <td><strong>${escapeHtml(entry.actor.name)}</strong>${onlineDot}</td>
             <td style="text-align: center;">${entry.stacks}</td>
             <td style="text-align: center;"><strong>${entry.qty}</strong></td>
             <td>${breakdown}</td>
@@ -1223,14 +1347,27 @@ class DHInventoryObserverApp extends ApplicationV2 {
             .map((m) => `${escapeHtml(m.sampleName)} <em>(${escapeHtml(m.type)})</em>`)
             .join(", ");
 
+        const allInitiallyChecked = perActor.length > 0 && selectedIds.size === perActor.length;
+
         const content = `
       <div style="display: flex; flex-direction: column; gap: 8px;">
         <div style="font-size: 12px; opacity: 0.85;">
           <strong>Included item kinds:</strong> ${matchedKindsList}
         </div>
+        <div style="font-size: 11px; opacity: 0.75;">
+          Characters with an online player are checked by default (or all if none are online).
+        </div>
         <table style="width: 100%; border-collapse: collapse;">
           <thead>
             <tr>
+              <th style="text-align: center; width: 28px;">
+                <input
+                  type="checkbox"
+                  class="dh-report-select-all"
+                  ${allInitiallyChecked ? "checked" : ""}
+                  title="Select / deselect all characters"
+                />
+              </th>
               <th style="text-align: left;">${escapeHtml(CONFIG.chatReport.characterColumnLabel)}</th>
               <th style="text-align: center;">Entries</th>
               <th style="text-align: center;">${escapeHtml(CONFIG.chatReport.quantityColumnLabel)}</th>
@@ -1238,14 +1375,15 @@ class DHInventoryObserverApp extends ApplicationV2 {
             </tr>
           </thead>
           <tbody>
-            ${rowsHtml || `<tr><td colspan="4">No tracked characters.</td></tr>`}
+            ${rowsHtml || `<tr><td colspan="5">No tracked characters.</td></tr>`}
           </tbody>
           <tfoot>
             <tr style="border-top: 2px solid rgba(255,255,255,0.2);">
+              <td></td>
               <td><strong>${escapeHtml(CONFIG.chatReport.totalRowLabel)}</strong></td>
-              <td style="text-align: center;"><strong>${grandTotalStacks}</strong></td>
-              <td style="text-align: center;"><strong>${grandTotalQty}</strong></td>
-              <td>${escapeHtml(totalKindDetails.join(", "))}</td>
+              <td style="text-align: center;"><strong class="dh-report-total-stacks">0</strong></td>
+              <td style="text-align: center;"><strong class="dh-report-total-qty">0</strong></td>
+              <td class="dh-report-total-kinds"></td>
             </tr>
           </tfoot>
         </table>
@@ -1257,8 +1395,52 @@ class DHInventoryObserverApp extends ApplicationV2 {
                 title: `Inventory Report: ${group.label}`,
                 icon: "fa-solid fa-clipboard-list"
             },
-            position: { width: 540 },
+            position: { width: 560 },
             content,
+            render: (_event, dialog) => {
+                const el = dialog.element;
+                const selectAllCb = el.querySelector(".dh-report-select-all");
+                const actorCbs = Array.from(el.querySelectorAll(".dh-report-actor-cb"));
+                const stacksCell = el.querySelector(".dh-report-total-stacks");
+                const qtyCell = el.querySelector(".dh-report-total-qty");
+                const kindsCell = el.querySelector(".dh-report-total-kinds");
+
+                const syncTotals = () => {
+                    selectedIds.clear();
+                    for (const cb of actorCbs) {
+                        const row = el.querySelector(`tr[data-actor-row="${CSS.escape(cb.value)}"]`);
+                        if (cb.checked) {
+                            selectedIds.add(cb.value);
+                            if (row) row.style.opacity = "1";
+                        } else if (row) {
+                            row.style.opacity = "0.55";
+                        }
+                    }
+
+                    if (selectAllCb) {
+                        selectAllCb.checked = actorCbs.length > 0 && selectedIds.size === actorCbs.length;
+                        selectAllCb.indeterminate =
+                            selectedIds.size > 0 && selectedIds.size < actorCbs.length;
+                    }
+
+                    const { grandTotalStacks, grandTotalQty, totalKindDetails } =
+                        this._buildGroupBreakdown(group, selectedIds);
+                    if (stacksCell) stacksCell.textContent = String(grandTotalStacks);
+                    if (qtyCell) qtyCell.textContent = String(grandTotalQty);
+                    if (kindsCell) kindsCell.textContent = totalKindDetails.join(", ");
+                };
+
+                selectAllCb?.addEventListener("change", () => {
+                    for (const cb of actorCbs) cb.checked = selectAllCb.checked;
+                    syncTotals();
+                });
+
+                for (const cb of actorCbs) {
+                    cb.addEventListener("change", syncTotals);
+                }
+
+                syncTotals();
+            },
             buttons: [
                 {
                     action: "chat",
@@ -1276,7 +1458,7 @@ class DHInventoryObserverApp extends ApplicationV2 {
         });
 
         if (action === "chat") {
-            await this._postGroupToChat(group);
+            await this._postGroupToChat(group, Array.from(selectedIds));
         }
     }
 
