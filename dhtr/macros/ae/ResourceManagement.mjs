@@ -1,8 +1,6 @@
 /**
- * Daggerheart Party Inventory Observer
+ * Daggerheart Party Inventory & Wealth Observer
  * Foundry VTT v14+ (ApplicationV2 + DialogV2)
- * 
- * suggested icon: 
  */
 
 const CONFIG = {
@@ -20,15 +18,38 @@ const CONFIG = {
     // Property paths checked in order to determine item stack quantity (defaults to 1)
     quantityPaths: ["system.quantity", "system.qty", "system.amount"],
 
+    // ChatMessage report formatting & labels
+    chatReport: {
+        characterColumnLabel: "Name",
+        heldItemsColumnLabel: "Held Items",
+        quantityColumnLabel: "∑",
+        totalRowLabel: "∑",
+        thumbnailSizePx: 30,
+        showOwnerInTooltip: true
+    },
+
+    // Daggerheart currency configuration
+    // Checks `actor.system.gold` first, then `actor.system.currency`
+    currency: {
+        enabled: true,
+        containerPaths: ["system.gold", "system.currency"],
+        denominations: [
+            { key: "chests", label: "Chests", short: "Chests", icon: "fa-solid fa-treasure-chest" },
+            { key: "bags", label: "Bags", short: "Bags", icon: "fa-solid fa-sack" },
+            { key: "handfuls", label: "Handfuls", short: "Handfuls", icon: "fa-solid fa-hand-holding-dollar" },
+            { key: "coins", label: "Coins", short: "Coins", icon: "fa-solid fa-coins" }
+        ]
+    },
+
     // Window UI defaults
     windowTitle: "Daggerheart Party Inventory Observer",
     windowId: "dh-party-inventory-observer",
-    windowWidth: 820,
-    windowHeight: 620
+    windowWidth: 850,
+    windowHeight: 680
 };
 
 // ---------------------------------------------------------------------------
-// Helpers: Persistence & Normalization
+// Helpers: Persistence, Normalization & Currency
 // ---------------------------------------------------------------------------
 
 function getPersistedState() {
@@ -49,7 +70,7 @@ async function savePersistedState(state) {
 function normalizeItemName(name) {
     return String(name ?? "")
         .toLowerCase()
-        .replace(/\s*[\(\[\{][^\)\]\}]*[\)\]\}]\s*/g, " ") // strip "(Equipped)", "[2]", etc.
+        .replace(/\s*[\(\[\{][^\)\]\}]*[\)\]\}]\s*/g, " ")
         .replace(/\s+/g, " ")
         .trim();
 }
@@ -72,8 +93,240 @@ function getItemQuantity(item) {
     return 1;
 }
 
+function getActorCurrency(actor) {
+    let rawContainer = null;
+    for (const path of CONFIG.currency.containerPaths) {
+        const candidate = foundry.utils.getProperty(actor, path);
+        if (candidate && typeof candidate === "object") {
+            rawContainer = candidate;
+            break;
+        }
+    }
+
+    const values = {};
+    for (const denom of CONFIG.currency.denominations) {
+        const val = Number(rawContainer?.[denom.key] ?? 0);
+        values[denom.key] = Number.isFinite(val) ? val : 0;
+    }
+    return values;
+}
+
+function getActiveDenominations(actors) {
+    return CONFIG.currency.denominations.filter((denom) => {
+        if (["chests", "bags", "handfuls"].includes(denom.key)) return true;
+        return actors.some((actor) => {
+            for (const path of CONFIG.currency.containerPaths) {
+                const obj = foundry.utils.getProperty(actor, path);
+                if (obj && denom.key in obj) return true;
+            }
+            return false;
+        });
+    });
+}
+
+function getActorTooltip(actor) {
+    if (!CONFIG.chatReport.showOwnerInTooltip) return actor.name;
+
+    const owners = game.users.filter(
+        (u) => !u.isGM && actor.testUserPermission(u, "OWNER")
+    );
+    const ownerNames = owners.map((u) => u.name).join(", ");
+    return ownerNames ? `${actor.name} (${ownerNames})` : `${actor.name} (GM)`;
+}
+
+function renderActorThumbnail(actor) {
+    const size = CONFIG.chatReport.thumbnailSizePx ?? 30;
+    const tooltip = escapeHtml(getActorTooltip(actor));
+    const src = escapeHtml(actor.img || "icons/svg/mystery-man.svg");
+    return `<img src="${src}" alt="${escapeHtml(actor.name)}" title="${tooltip}" style="width:${size}px; height:${size}px; border-radius:5px; object-fit:cover; border:1px solid rgba(216,195,158,0.45); vertical-align:middle; display:inline-block;" />`;
+}
+
 function escapeHtml(str) {
     return foundry.utils.escapeHTML(String(str ?? ""));
+}
+
+// ---------------------------------------------------------------------------
+// ChatMessage Whisper Selector & Polished Card Renderer
+// ---------------------------------------------------------------------------
+
+async function promptWhisperRecipients(defaultTitle = "Send Report to Chat") {
+    const users = game.users.contents.filter((u) => u.id !== game.user.id);
+
+    const userCheckboxes = users
+        .map(
+            (u) => `
+      <label style="display: flex; align-items: center; gap: 6px; padding: 2px 0;">
+        <input type="checkbox" name="recipientUser" value="${escapeHtml(u.id)}" disabled />
+        <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${escapeHtml(u.color?.css ?? "#999")};"></span>
+        <span>${escapeHtml(u.name)} ${u.isGM ? "<em>(GM)</em>" : ""}</span>
+      </label>
+    `
+        )
+        .join("");
+
+    const content = `
+    <div style="display: flex; flex-direction: column; gap: 8px; font-size: 13px;">
+      <div style="font-weight: bold;">Who should see this report?</div>
+      <label style="display: flex; align-items: center; gap: 6px;">
+        <input type="radio" name="whisperMode" value="all" checked />
+        <span><strong>All Players</strong> (Public Chat Message)</span>
+      </label>
+      <label style="display: flex; align-items: center; gap: 6px;">
+        <input type="radio" name="whisperMode" value="gm" />
+        <span><strong>GM Only</strong></span>
+      </label>
+      <label style="display: flex; align-items: center; gap: 6px;">
+        <input type="radio" name="whisperMode" value="owners" />
+        <span><strong>Tracked Character Owners</strong> (plus you)</span>
+      </label>
+      <label style="display: flex; align-items: center; gap: 6px;">
+        <input type="radio" name="whisperMode" value="custom" />
+        <span><strong>Selected Users:</strong></span>
+      </label>
+      <div class="dh-custom-users" style="margin-left: 20px; max-height: 150px; overflow-y: auto; padding: 4px 8px; border: 1px solid rgba(255,255,255,0.15); border-radius: 4px; opacity: 0.55;">
+        ${userCheckboxes || `<span style="opacity:0.7;">No other users in world.</span>`}
+      </div>
+    </div>
+  `;
+
+    return foundry.applications.api.DialogV2.prompt({
+        window: {
+            title: defaultTitle,
+            icon: "fa-solid fa-paper-plane"
+        },
+        position: { width: 380 },
+        content,
+        render: (_event, dialog) => {
+            const el = dialog.element;
+            const radios = el.querySelectorAll('input[name="whisperMode"]');
+            const customBox = el.querySelector(".dh-custom-users");
+            const userInputs = el.querySelectorAll('input[name="recipientUser"]');
+
+            const syncState = () => {
+                const selected = el.querySelector('input[name="whisperMode"]:checked')?.value;
+                const isCustom = selected === "custom";
+                if (customBox) customBox.style.opacity = isCustom ? "1" : "0.55";
+                for (const cb of userInputs) cb.disabled = !isCustom;
+            };
+
+            for (const r of radios) r.addEventListener("change", syncState);
+            syncState();
+        },
+        ok: {
+            label: "Post to Chat",
+            icon: "fa-solid fa-comment-dots",
+            callback: (_ev, button) => {
+                const form = button.form;
+                const mode = form.elements.whisperMode.value;
+                const customIds = Array.from(
+                    form.querySelectorAll('input[name="recipientUser"]:checked')
+                ).map((cb) => cb.value);
+                return { mode, customIds };
+            }
+        },
+        rejectClose: false
+    });
+}
+
+function resolveWhisperIds(selection, actors = []) {
+    if (!selection || selection.mode === "all") return [];
+
+    if (selection.mode === "gm") {
+        return ChatMessage.getWhisperRecipients("GM").map((u) => u.id);
+    }
+
+    if (selection.mode === "owners") {
+        const ownerIds = new Set([game.user.id]);
+        for (const actor of actors) {
+            for (const user of game.users) {
+                if (!user.isGM && actor.testUserPermission(user, "OWNER")) {
+                    ownerIds.add(user.id);
+                }
+            }
+        }
+        return Array.from(ownerIds);
+    }
+
+    if (selection.mode === "custom") {
+        const ids = new Set([game.user.id, ...selection.customIds]);
+        return Array.from(ids);
+    }
+
+    return [];
+}
+
+function buildPolishedChatCard({ title, subtitle, badgeText, columns, rows, footerRow }) {
+    const headerCells = columns
+        .map(
+            (col, idx) =>
+                `<th style="padding: 5px 6px; text-align: ${idx === 0 ? "left" : "right"}; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #d8c39e; border-bottom: 1px solid rgba(216,195,158,0.3);">${escapeHtml(col)}</th>`
+        )
+        .join("");
+
+    const bodyRows = rows
+        .map(
+            (cells, rIdx) => `
+      <tr style="background: ${rIdx % 2 === 0 ? "rgba(255,255,255,0.03)" : "transparent"};">
+        ${cells
+                    .map(
+                        (cell, cIdx) =>
+                            `<td style="padding: 4px 6px; text-align: ${cIdx === 0 ? "left" : "right"}; vertical-align: middle; border-bottom: 1px solid rgba(255,255,255,0.06);">${cell}</td>`
+                    )
+                    .join("")}
+      </tr>
+    `
+        )
+        .join("");
+
+    const footerHtml = footerRow
+        ? `
+      <tfoot>
+        <tr style="background: rgba(216, 195, 158, 0.12); font-weight: bold;">
+          ${footerRow
+            .map(
+                (cell, cIdx) =>
+                    `<td style="padding: 6px; text-align: ${cIdx === 0 ? "left" : "right"}; vertical-align: middle; border-top: 1px solid rgba(216,195,158,0.45); color: #f5e6c8;">${cell}</td>`
+            )
+            .join("")}
+        </tr>
+      </tfoot>
+    `
+        : "";
+
+    return `
+    <div style="
+      background: linear-gradient(165deg, #1d1a24 0%, #141218 100%);
+      border: 1px solid #8a6d3b;
+      border-radius: 8px;
+      padding: 10px 12px;
+      color: #ece8e1;
+      font-family: var(--font-primary, sans-serif);
+      box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+    ">
+      <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px; border-bottom: 1px solid rgba(216,195,158,0.35); padding-bottom: 6px; margin-bottom: 6px;">
+        <div style="font-size: 15px; font-weight: 700; color: #f5e6c8; letter-spacing: 0.02em;">
+          ${escapeHtml(title)}
+        </div>
+        ${badgeText
+            ? `<span style="font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 10px; background: rgba(216,195,158,0.18); border: 1px solid rgba(216,195,158,0.4); color: #f5e6c8; white-space: nowrap;">${escapeHtml(badgeText)}</span>`
+            : ""
+        }
+      </div>
+      ${subtitle
+            ? `<div style="font-size: 11px; color: #b8b0a4; margin-bottom: 8px; line-height: 1.35;">${subtitle}</div>`
+            : ""
+        }
+      <table style="width: 100%; border-collapse: collapse; font-size: 12px;">
+        <thead>
+          <tr>${headerCells}</tr>
+        </thead>
+        <tbody>
+          ${bodyRows}
+        </tbody>
+        ${footerHtml}
+      </table>
+    </div>
+  `;
 }
 
 // ---------------------------------------------------------------------------
@@ -101,6 +354,9 @@ class DHInventoryObserverApp extends ApplicationV2 {
             removeActor: DHInventoryObserverApp.#onRemoveActor,
             toggleObserveItem: DHInventoryObserverApp.#onToggleObserveItem,
             showGroupReport: DHInventoryObserverApp.#onShowGroupReport,
+            sendGroupToChat: DHInventoryObserverApp.#onSendGroupToChat,
+            showMoneyReport: DHInventoryObserverApp.#onShowMoneyReport,
+            sendMoneyToChat: DHInventoryObserverApp.#onSendMoneyToChat,
             editGroup: DHInventoryObserverApp.#onEditGroup,
             deleteGroup: DHInventoryObserverApp.#onDeleteGroup,
             mergeSelectedGroups: DHInventoryObserverApp.#onMergeSelectedGroups
@@ -123,17 +379,29 @@ class DHInventoryObserverApp extends ApplicationV2 {
     /* Data Gathering                               */
     /* -------------------------------------------- */
 
+    _getSortedActors(actorIds) {
+        return actorIds
+            .map((id) => game.actors.get(id))
+            .filter(Boolean)
+            .sort((a, b) => a.name.localeCompare(b.name));
+    }
+
     _buildViewData() {
         const state = getPersistedState();
+        const actors = this._getSortedActors(state.actorIds);
 
-        // Resolve valid Actors from persisted actorIds
-        const actors = [];
-        const missingActorIds = [];
-        for (const id of state.actorIds) {
-            const actor = game.actors.get(id);
-            if (actor) actors.push(actor);
-            else missingActorIds.push(id);
-        }
+        // Currency summary across tracked actors
+        const activeDenoms = CONFIG.currency.enabled ? getActiveDenominations(actors) : [];
+        const currencyTotals = {};
+        for (const d of activeDenoms) currencyTotals[d.key] = 0;
+
+        const actorCurrencies = actors.map((actor) => {
+            const vals = getActorCurrency(actor);
+            for (const d of activeDenoms) {
+                currencyTotals[d.key] += vals[d.key] ?? 0;
+            }
+            return { actor, values: vals };
+        });
 
         // Build matcherKey -> group lookup
         const matcherToGroup = new Map();
@@ -144,10 +412,11 @@ class DHInventoryObserverApp extends ApplicationV2 {
         }
 
         // Scan all items across tracked Actors
-        const catalogMap = new Map(); // key -> { key, type, sampleName, totalQty, holders: Map<actorName, qty>, observedGroup }
-        const allowedTypes = Array.isArray(CONFIG.includedItemTypes) && CONFIG.includedItemTypes.length > 0
-            ? new Set(CONFIG.includedItemTypes)
-            : null;
+        const catalogMap = new Map();
+        const allowedTypes =
+            Array.isArray(CONFIG.includedItemTypes) && CONFIG.includedItemTypes.length > 0
+                ? new Set(CONFIG.includedItemTypes)
+                : null;
 
         for (const actor of actors) {
             for (const item of actor.items) {
@@ -162,14 +431,11 @@ class DHInventoryObserverApp extends ApplicationV2 {
                         type: matcher.type,
                         sampleName: matcher.sampleName,
                         totalQty: 0,
-                        holders: new Map(),
                         observedGroup: matcherToGroup.get(matcher.key) ?? null
                     });
                 }
 
-                const entry = catalogMap.get(matcher.key);
-                entry.totalQty += qty;
-                entry.holders.set(actor.name, (entry.holders.get(actor.name) ?? 0) + qty);
+                catalogMap.get(matcher.key).totalQty += qty;
             }
         }
 
@@ -177,7 +443,7 @@ class DHInventoryObserverApp extends ApplicationV2 {
             a.sampleName.localeCompare(b.sampleName)
         );
 
-        // Calculate live totals for each observed group
+        // Live totals for each observed group
         const groupsWithCounts = state.groups.map((group) => {
             const matcherKeys = new Set(group.matchers.map((m) => m.key));
             let totalQty = 0;
@@ -202,7 +468,9 @@ class DHInventoryObserverApp extends ApplicationV2 {
 
         return {
             actors,
-            missingActorIds,
+            activeDenoms,
+            currencyTotals,
+            actorCurrencies,
             catalog,
             groups: groupsWithCounts
         };
@@ -280,18 +548,41 @@ class DHInventoryObserverApp extends ApplicationV2 {
           object-fit: cover;
           border: none;
         }
+        .dh-money-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 8px;
+          padding: 6px 10px;
+          border-radius: 6px;
+          background: rgba(216, 195, 158, 0.12);
+          border: 1px solid rgba(216, 195, 158, 0.32);
+        }
+        .dh-money-totals {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 12px;
+        }
+        .dh-money-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          font-weight: 600;
+        }
         .dh-icon-btn {
           background: none;
           border: none;
           padding: 2px 4px;
           cursor: pointer;
           color: inherit;
-          opacity: 0.75;
+          opacity: 0.78;
           line-height: 1;
         }
         .dh-icon-btn:hover {
           opacity: 1;
-          color: #ff6400;
+          color: #ff9d4d;
         }
         .dh-obs-columns {
           display: grid;
@@ -418,6 +709,36 @@ class DHInventoryObserverApp extends ApplicationV2 {
         </div>
       </div>
 
+      <!-- Party Money Summary Bar -->
+      ${CONFIG.currency.enabled
+                ? `
+        <div class="dh-money-bar">
+          <div class="dh-money-totals">
+            <span style="font-weight: bold;"><i class="fa-solid fa-coins"></i> Party Wealth:</span>
+            ${data.activeDenoms
+                    .map(
+                        (d) => `
+              <span class="dh-money-pill">
+                <span>${data.currencyTotals[d.key] ?? 0}</span>
+                <span style="opacity: 0.85; font-weight: normal;">${escapeHtml(d.label)}</span>
+              </span>
+            `
+                    )
+                    .join("")}
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center;">
+            <button type="button" data-action="showMoneyReport" ${data.actors.length === 0 ? "disabled" : ""}>
+              <i class="fa-solid fa-table-list"></i> Breakdown
+            </button>
+            <button type="button" data-action="sendMoneyToChat" ${data.actors.length === 0 ? "disabled" : ""}>
+              <i class="fa-solid fa-comment-dots"></i> Chat
+            </button>
+          </div>
+        </div>
+      `
+                : ""
+            }
+
       <!-- Main Two-Column Workspace -->
       <div class="dh-obs-columns">
         <!-- Left: Available Items across Tracked Actors -->
@@ -482,7 +803,7 @@ class DHInventoryObserverApp extends ApplicationV2 {
           </div>
           <div class="dh-panel-subbar">
             <span style="font-size: 11px; opacity: 0.8;">
-              Click an entry name to view per-player counts & quantities.
+              Click a name for breakdown, or <i class="fa-solid fa-comment-dots"></i> to post to chat.
             </span>
           </div>
           <div class="dh-panel-list">
@@ -515,8 +836,17 @@ class DHInventoryObserverApp extends ApplicationV2 {
                             </a>
                             ${subCount}
                           </div>
-                          <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+                          <div style="display: flex; align-items: center; gap: 3px; flex-shrink: 0;">
                             <span class="dh-badge" title="Total quantity across party">Total: ${g.totalQty}</span>
+                            <button
+                              type="button"
+                              class="dh-icon-btn"
+                              data-action="sendGroupToChat"
+                              data-group-id="${escapeHtml(g.id)}"
+                              title="Post polished report to Chat"
+                            >
+                              <i class="fa-solid fa-comment-dots"></i>
+                            </button>
                             <button
                               type="button"
                               class="dh-icon-btn"
@@ -554,7 +884,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
     }
 
     _onRender(_context, _options) {
-        // Bind Drag & Drop
         this._dragDrop.bind(this.element);
 
         const dropZone = this.element.querySelector(".dh-drop-zone");
@@ -564,7 +893,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
             dropZone.addEventListener("drop", () => dropZone.classList.remove("drag-hover"));
         }
 
-        // Enter key in ID input triggers Add
         const idInput = this.element.querySelector(".dh-id-input");
         idInput?.addEventListener("keydown", (ev) => {
             if (ev.key === "Enter") {
@@ -573,7 +901,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
             }
         });
 
-        // Live item filter
         const filterInput = this.element.querySelector(".dh-item-filter");
         filterInput?.addEventListener("input", (ev) => {
             this._itemFilter = ev.currentTarget.value;
@@ -587,7 +914,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
             });
         });
 
-        // Group selection checkboxes for merging
         for (const cb of this.element.querySelectorAll(".dh-group-select")) {
             cb.addEventListener("change", (ev) => {
                 const gid = ev.currentTarget.dataset.groupId;
@@ -609,7 +935,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
         const unresolved = [];
 
         const collectFolderActors = (folder) => {
-            // Collect Actors directly in this folder (and subfolders if nested)
             for (const actor of folder.contents ?? []) {
                 if (actor.documentName === "Actor") candidateActors.set(actor.id, actor);
             }
@@ -623,7 +948,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
             const clean = token.trim();
             if (!clean) continue;
 
-            // Support raw IDs ("abc1234567890123") or UUIDs ("Actor.abc...", "Folder.xyz...")
             let doc = null;
             if (clean.includes(".")) {
                 doc = await fromUuid(clean).catch(() => null);
@@ -662,7 +986,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
             return;
         }
 
-        // Confirmation popup if adding more than threshold (default > 10)
         if (newActors.length > CONFIG.bulkAddConfirmThreshold) {
             const confirmed = await DialogV2.confirm({
                 window: { title: "Confirm Bulk Actor Import" },
@@ -691,6 +1014,119 @@ class DHInventoryObserverApp extends ApplicationV2 {
         } else {
             ui.notifications.warn("Only Actors or Actor Folders can be dropped here.");
         }
+    }
+
+    /* -------------------------------------------- */
+    /* Report Data Builders                         */
+    /* -------------------------------------------- */
+
+    _buildGroupBreakdown(group) {
+        const state = getPersistedState();
+        const matcherKeys = new Set(group.matchers.map((m) => m.key));
+        const actors = this._getSortedActors(state.actorIds);
+
+        let grandTotalQty = 0;
+        let grandTotalStacks = 0;
+
+        // Aggregate quantities per matcher kind across the whole party for the Total row
+        const kindTotalsMap = new Map();
+        for (const m of group.matchers) {
+            kindTotalsMap.set(m.key, { label: m.sampleName, qty: 0 });
+        }
+
+        const perActor = actors.map((actor) => {
+            let actorQty = 0;
+            let actorStacks = 0;
+            const matchedDetails = [];
+
+            for (const item of actor.items) {
+                const m = buildItemMatcher(item);
+                if (matcherKeys.has(m.key)) {
+                    const qty = getItemQuantity(item);
+                    actorQty += qty;
+                    actorStacks += 1;
+                    matchedDetails.push(qty > 1 ? `${item.name} (×${qty})` : item.name);
+
+                    const kindEntry = kindTotalsMap.get(m.key);
+                    if (kindEntry) kindEntry.qty += qty;
+                }
+            }
+
+            grandTotalQty += actorQty;
+            grandTotalStacks += actorStacks;
+
+            return {
+                actor,
+                stacks: actorStacks,
+                qty: actorQty,
+                details: matchedDetails
+            };
+        });
+
+        const totalKindDetails = Array.from(kindTotalsMap.values()).map((k) =>
+            k.qty > 1 ? `${k.label} (×${k.qty})` : `${k.label} (×${k.qty})`
+        );
+
+        return { actors, perActor, grandTotalQty, grandTotalStacks, totalKindDetails };
+    }
+
+    async _postGroupToChat(group) {
+        const { actors, perActor, grandTotalQty, totalKindDetails } = this._buildGroupBreakdown(group);
+        const whisperChoice = await promptWhisperRecipients(`Post "${group.label}" to Chat`);
+        if (!whisperChoice) return;
+
+        const whisper = resolveWhisperIds(whisperChoice, actors);
+
+        const rows = perActor.map((entry) => {
+            const detailText =
+                entry.details.length > 0
+                    ? `<span style="color:#b8b0a4; font-size:11px;">${escapeHtml(entry.details.join(", "))}</span>`
+                    : `<span style="opacity:0.4;">—</span>`;
+
+            const qtyBadge =
+                entry.qty > 0
+                    ? `<strong style="color:#f5e6c8;">${entry.qty}</strong>`
+                    : `<span style="opacity:0.45;">0</span>`;
+
+            return [
+                renderActorThumbnail(entry.actor),
+                detailText,
+                qtyBadge
+            ];
+        });
+
+        const totalKindsHtml =
+            totalKindDetails.length > 0
+                ? `<span style="color:#d8c39e; font-size:11px; font-weight:normal;">${escapeHtml(totalKindDetails.join(", "))}</span>`
+                : `<span style="opacity:0.4;">—</span>`;
+
+        const subtitle =
+            group.matchers.length > 1
+                ? `Includes: ${group.matchers.map((m) => escapeHtml(m.sampleName)).join(" • ")}`
+                : `Item type: ${escapeHtml(group.matchers[0]?.type ?? "item")}`;
+
+        const html = buildPolishedChatCard({
+            title: group.label,
+            subtitle,
+            badgeText: `Party Total: ${grandTotalQty}`,
+            columns: [
+                CONFIG.chatReport.characterColumnLabel,
+                CONFIG.chatReport.heldItemsColumnLabel,
+                CONFIG.chatReport.quantityColumnLabel
+            ],
+            rows: rows.length > 0 ? rows : [[`<em>No tracked characters</em>`, "", "0"]],
+            footerRow: [
+                escapeHtml(CONFIG.chatReport.totalRowLabel),
+                totalKindsHtml,
+                String(grandTotalQty)
+            ]
+        });
+
+        await ChatMessage.create({
+            content: html,
+            whisper,
+            speaker: { alias: "Party Inventory" }
+        });
     }
 
     /* -------------------------------------------- */
@@ -735,7 +1171,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
         const state = getPersistedState();
 
         if (isChecked) {
-            // Only add if not already covered by an existing group
             const alreadyExists = state.groups.some((g) =>
                 g.matchers.some((m) => m.key === key)
             );
@@ -747,7 +1182,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
                 });
             }
         } else {
-            // Remove this matcher from whichever group holds it; delete group if emptied
             for (const group of state.groups) {
                 group.matchers = group.matchers.filter((m) => m.key !== key);
             }
@@ -764,41 +1198,21 @@ class DHInventoryObserverApp extends ApplicationV2 {
         const group = state.groups.find((g) => g.id === groupId);
         if (!group) return;
 
-        const matcherKeys = new Set(group.matchers.map((m) => m.key));
-        const actors = state.actorIds
-            .map((id) => game.actors.get(id))
-            .filter(Boolean);
+        const { perActor, grandTotalQty, grandTotalStacks, totalKindDetails } =
+            this._buildGroupBreakdown(group);
 
-        let grandTotalQty = 0;
-        let grandTotalStacks = 0;
-
-        const rowsHtml = actors
-            .map((actor) => {
-                let actorQty = 0;
-                let actorStacks = 0;
-                const matchedDetails = [];
-
-                for (const item of actor.items) {
-                    const m = buildItemMatcher(item);
-                    if (matcherKeys.has(m.key)) {
-                        const qty = getItemQuantity(item);
-                        actorQty += qty;
-                        actorStacks += 1;
-                        matchedDetails.push(qty > 1 ? `${escapeHtml(item.name)} (×${qty})` : escapeHtml(item.name));
-                    }
-                }
-
-                grandTotalQty += actorQty;
-                grandTotalStacks += actorStacks;
-
+        const rowsHtml = perActor
+            .map((entry) => {
                 const breakdown =
-                    matchedDetails.length > 0 ? matchedDetails.join(", ") : `<span style="opacity:0.5;">—</span>`;
+                    entry.details.length > 0
+                        ? escapeHtml(entry.details.join(", "))
+                        : `<span style="opacity:0.5;">—</span>`;
 
                 return `
           <tr>
-            <td><strong>${escapeHtml(actor.name)}</strong></td>
-            <td style="text-align: center;">${actorStacks}</td>
-            <td style="text-align: center;"><strong>${actorQty}</strong></td>
+            <td><strong>${escapeHtml(entry.actor.name)}</strong></td>
+            <td style="text-align: center;">${entry.stacks}</td>
+            <td style="text-align: center;"><strong>${entry.qty}</strong></td>
             <td>${breakdown}</td>
           </tr>
         `;
@@ -817,10 +1231,10 @@ class DHInventoryObserverApp extends ApplicationV2 {
         <table style="width: 100%; border-collapse: collapse;">
           <thead>
             <tr>
-              <th style="text-align: left;">Character</th>
+              <th style="text-align: left;">${escapeHtml(CONFIG.chatReport.characterColumnLabel)}</th>
               <th style="text-align: center;">Entries</th>
-              <th style="text-align: center;">Total Qty</th>
-              <th style="text-align: left;">Breakdown</th>
+              <th style="text-align: center;">${escapeHtml(CONFIG.chatReport.quantityColumnLabel)}</th>
+              <th style="text-align: left;">${escapeHtml(CONFIG.chatReport.heldItemsColumnLabel)}</th>
             </tr>
           </thead>
           <tbody>
@@ -828,24 +1242,164 @@ class DHInventoryObserverApp extends ApplicationV2 {
           </tbody>
           <tfoot>
             <tr style="border-top: 2px solid rgba(255,255,255,0.2);">
-              <td><strong>Party Total</strong></td>
+              <td><strong>${escapeHtml(CONFIG.chatReport.totalRowLabel)}</strong></td>
               <td style="text-align: center;"><strong>${grandTotalStacks}</strong></td>
               <td style="text-align: center;"><strong>${grandTotalQty}</strong></td>
-              <td></td>
+              <td>${escapeHtml(totalKindDetails.join(", "))}</td>
             </tr>
           </tfoot>
         </table>
       </div>
     `;
 
-        await DialogV2.prompt({
+        const action = await DialogV2.wait({
             window: {
                 title: `Inventory Report: ${group.label}`,
                 icon: "fa-solid fa-clipboard-list"
             },
             position: { width: 540 },
             content,
-            ok: { label: "Close", icon: "fa-solid fa-check" }
+            buttons: [
+                {
+                    action: "chat",
+                    label: "Send to Chat",
+                    icon: "fa-solid fa-comment-dots"
+                },
+                {
+                    action: "close",
+                    label: "Close",
+                    icon: "fa-solid fa-check",
+                    default: true
+                }
+            ],
+            rejectClose: false
+        });
+
+        if (action === "chat") {
+            await this._postGroupToChat(group);
+        }
+    }
+
+    static async #onSendGroupToChat(_event, target) {
+        const groupId = target.dataset.groupId;
+        const state = getPersistedState();
+        const group = state.groups.find((g) => g.id === groupId);
+        if (!group) return;
+
+        await this._postGroupToChat(group);
+    }
+
+    static async #onShowMoneyReport(_event, _target) {
+        const data = this._buildViewData();
+        if (data.actors.length === 0) return;
+
+        const headerCols = data.activeDenoms
+            .map((d) => `<th style="text-align: right;">${escapeHtml(d.label)}</th>`)
+            .join("");
+
+        const bodyRows = data.actorCurrencies
+            .map(
+                (entry) => `
+        <tr>
+          <td><strong>${escapeHtml(entry.actor.name)}</strong></td>
+          ${data.activeDenoms
+                        .map((d) => `<td style="text-align: right;">${entry.values[d.key] ?? 0}</td>`)
+                        .join("")}
+        </tr>
+      `
+            )
+            .join("");
+
+        const footerCols = data.activeDenoms
+            .map((d) => `<td style="text-align: right;"><strong>${data.currencyTotals[d.key] ?? 0}</strong></td>`)
+            .join("");
+
+        const content = `
+      <table style="width: 100%; border-collapse: collapse;">
+        <thead>
+          <tr>
+            <th style="text-align: left;">${escapeHtml(CONFIG.chatReport.characterColumnLabel)}</th>
+            ${headerCols}
+          </tr>
+        </thead>
+        <tbody>${bodyRows}</tbody>
+        <tfoot>
+          <tr style="border-top: 2px solid rgba(255,255,255,0.2);">
+            <td><strong>${escapeHtml(CONFIG.chatReport.totalRowLabel)}</strong></td>
+            ${footerCols}
+          </tr>
+        </tfoot>
+      </table>
+    `;
+
+        const action = await DialogV2.wait({
+            window: {
+                title: "Party Wealth Breakdown",
+                icon: "fa-solid fa-coins"
+            },
+            position: { width: 460 },
+            content,
+            buttons: [
+                {
+                    action: "chat",
+                    label: "Send to Chat",
+                    icon: "fa-solid fa-comment-dots"
+                },
+                {
+                    action: "close",
+                    label: "Close",
+                    icon: "fa-solid fa-check",
+                    default: true
+                }
+            ],
+            rejectClose: false
+        });
+
+        if (action === "chat") {
+            await DHInventoryObserverApp.#onSendMoneyToChat.call(this);
+        }
+    }
+
+    static async #onSendMoneyToChat(_event, _target) {
+        const data = this._buildViewData();
+        if (data.actors.length === 0) return;
+
+        const whisperChoice = await promptWhisperRecipients("Post Party Wealth to Chat");
+        if (!whisperChoice) return;
+
+        const whisper = resolveWhisperIds(whisperChoice, data.actors);
+
+        const columns = [
+            CONFIG.chatReport.characterColumnLabel,
+            ...data.activeDenoms.map((d) => d.label)
+        ];
+        const rows = data.actorCurrencies.map((entry) => [
+            renderActorThumbnail(entry.actor),
+            ...data.activeDenoms.map((d) => String(entry.values[d.key] ?? 0))
+        ]);
+        const footerRow = [
+            escapeHtml(CONFIG.chatReport.totalRowLabel),
+            ...data.activeDenoms.map((d) => String(data.currencyTotals[d.key] ?? 0))
+        ];
+
+        const summaryBadge = data.activeDenoms
+            .filter((d) => (data.currencyTotals[d.key] ?? 0) > 0)
+            .map((d) => `${data.currencyTotals[d.key]} ${d.label}`)
+            .join(" • ");
+
+        const html = buildPolishedChatCard({
+            title: "Party Wealth",
+            subtitle: `Tracked across ${data.actors.length} character${data.actors.length === 1 ? "" : "s"}`,
+            badgeText: summaryBadge || "0 Wealth",
+            columns,
+            rows,
+            footerRow
+        });
+
+        await ChatMessage.create({
+            content: html,
+            whisper,
+            speaker: { alias: "Party Treasury" }
         });
     }
 
@@ -896,7 +1450,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
             matchers: combinedMatchers
         };
 
-        // Replace merged entries with the single combined group
         const mergedSet = new Set(toMerge.map((g) => g.id));
         state.groups = state.groups.filter((g) => !mergedSet.has(g.id));
         state.groups.push(mergedGroup);
@@ -957,7 +1510,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
 
         if (edited.label) group.label = edited.label;
 
-        // Any unchecked matchers get split back into standalone observed items
         const removedMatchers = group.matchers.filter((m) => !edited.keptKeys.has(m.key));
         group.matchers = group.matchers.filter((m) => edited.keptKeys.has(m.key));
 
@@ -969,7 +1521,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
             });
         }
 
-        // If all matchers were unchecked, remove the empty group
         state.groups = state.groups.filter((g) => g.matchers.length > 0);
 
         await savePersistedState(state);
