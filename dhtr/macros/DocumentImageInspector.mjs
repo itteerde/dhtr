@@ -1,8 +1,8 @@
 /**
- * Document Image Inspector (Foundry VTT v14)
- * Resolves any document UUID or collects all open ImagePopout windows,
- * displays images in a 6x6 thumbnail grid with lazy loading above 3 pages,
- * and maintains a persistent per-user history of the last 50 inspections.
+- Document Image Inspector (Foundry VTT v14)
+- Resolves any document UUID, selected/targeted tokens, or open ImagePopout windows,
+- displays images in a 6x6 thumbnail grid with lazy loading above 3 pages,
+- and maintains a persistent per-user history of the last 50 inspections.
  */
 
 const CONFIG = {
@@ -27,11 +27,12 @@ const CONFIG = {
         uuidPlaceholder: "Paste Document UUID (e.g. JournalEntry.abc123, Actor.xyz789, Compendium.pack.Item.id)...",
         scanButton: "Inspect",
         inspectSelectedToken: "Selected Token",
+        inspectTargetedToken: "Targeted Token",
         inspectPopouts: "Open Popouts",
         historyDefaultOption: "History (0)...",
         historyOptionPrefix: "History ({count})...",
         clearHistoryTooltip: "Clear inspection history",
-        emptyPrompt: "Paste a Foundry VTT Document UUID above, or grab images from <strong>Selected Token</strong> or <strong>Open Popouts</strong>.",
+        emptyPrompt: "Paste a Foundry VTT Document UUID above, or grab images from <strong>Selected Token</strong>, <strong>Targeted Token</strong>, or <strong>Open Popouts</strong>.",
         noImagesFound: "No image references were found inside <strong>{name}</strong> ({type}).",
         summary: "<strong>{name}</strong> <span style=\"opacity:0.7;\">({type})</span> — <strong>{total}</strong> unique image(s) found",
         lazyStatus: "Showing {shown} of {total} (scroll down to load more)",
@@ -48,6 +49,7 @@ const CONFIG = {
     icons: {
         scan: "fa-solid fa-magnifying-glass",
         token: "fa-solid fa-user-astronaut",
+        target: "fa-solid fa-crosshairs",
         popouts: "fa-solid fa-window-restore",
         historyClear: "fa-solid fa-broom",
         copy: "fa-solid fa-copy",
@@ -58,6 +60,7 @@ const CONFIG = {
         missingUuid: "Please enter or paste a Document UUID.",
         notFound: "Could not resolve any document for UUID: {uuid}",
         noTokenSelected: "No token is currently selected on the canvas.",
+        noTokenTargeted: "No token is currently targeted on the canvas.",
         noOpenPopouts: "No open Image Popout windows found.",
         copied: "Copied path: {src}",
         postedToChat: "Posted image to chat.",
@@ -96,10 +99,10 @@ const saveHistory = async () => {
 };
 
 /**
- * Adds or updates an item at the top of the history list (capped at CONFIG.storage.maxHistory).
- * Item shape:
- * - { kind: "uuid", key: uuid, label: string, docType: string, timestamp: number }
- * - { kind: "popouts", key: string, label: string, docType: string, images: Array<{src, sources}>, timestamp: number }
+- Adds or updates an item at the top of the history list (capped at CONFIG.storage.maxHistory).
+- Item shape:
+- - { kind: "uuid", key: uuid, label: string, docType: string, timestamp: number }
+- - { kind: "popouts", key: string, label: string, docType: string, images: Array<{src, sources}>, timestamp: number }
  */
 const recordHistory = async (entry) => {
     const idx = history.findIndex(h => h.kind === entry.kind && h.key === entry.key);
@@ -109,7 +112,7 @@ const recordHistory = async (entry) => {
 };
 
 /**
- * Extracts image URLs from an HTML string (<img src>, inline background-image, or plain asset URLs).
+- Extracts image URLs from an HTML string (<img src>, inline background-image, or plain asset URLs).
  */
 const extractImagesFromHtml = (html, addImage, sourceLabel) => {
     if (typeof html !== "string" || !html.trim()) return;
@@ -136,7 +139,7 @@ const extractImagesFromHtml = (html, addImage, sourceLabel) => {
 };
 
 /**
- * Recursively walks a plain data object and embedded document collections to find all image paths.
+- Recursively walks a plain data object and embedded document collections to find all image paths.
  */
 const collectDocumentImages = async (doc) => {
     const found = new Map(); // src -> { src, sources: Set<string> }
@@ -202,7 +205,7 @@ const collectDocumentImages = async (doc) => {
 };
 
 /**
- * Collects unique image URLs from all currently open ImagePopout windows.
+- Collects unique image URLs from all currently open ImagePopout windows.
  */
 const collectOpenPopoutImages = () => {
     const popouts = Array.from(foundry.applications.instances.values())
@@ -259,7 +262,10 @@ const S = {
     footerBar: "display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:28px;"
 };
 
-const defaultUuid = canvas?.tokens?.controlled?.[0]?.actor?.uuid ?? "";
+// Prioritize controlled (selected) token, then fall back to first targeted token
+const defaultUuid = canvas?.tokens?.controlled?.[0]?.actor?.uuid
+    ?? game.user?.targets?.first()?.actor?.uuid
+    ?? "";
 
 const content = `
 <div id="dii-wrap" style="${S.wrap}">
@@ -277,6 +283,9 @@ const content = `
     </button>
     <button type="button" id="dii-token-btn" style="flex:0 0 auto;width:auto;padding:0 10px;" title="Use controlled token's Actor UUID">
       <i class="${escapeAttr(CONFIG.icons.token)}"></i> ${escapeAttr(CONFIG.labels.inspectSelectedToken)}
+    </button>
+    <button type="button" id="dii-target-btn" style="flex:0 0 auto;width:auto;padding:0 10px;" title="Use targeted token's Actor UUID">
+      <i class="${escapeAttr(CONFIG.icons.target)}"></i> ${escapeAttr(CONFIG.labels.inspectTargetedToken)}
     </button>
     <button type="button" id="dii-popouts-btn" style="flex:0 0 auto;width:auto;padding:0 10px;" title="Grab images from all open Image Popout windows">
       <i class="${escapeAttr(CONFIG.icons.popouts)}"></i> ${escapeAttr(CONFIG.labels.inspectPopouts)}
@@ -333,6 +342,7 @@ await foundry.applications.api.DialogV2.wait({
         const historySel = el.querySelector("#dii-history-sel");
         const historyClearBtn = el.querySelector("#dii-history-clear-btn");
         const tokenBtn = el.querySelector("#dii-token-btn");
+        const targetBtn = el.querySelector("#dii-target-btn");
         const popoutsBtn = el.querySelector("#dii-popouts-btn");
         const summaryEl = el.querySelector("#dii-summary");
         const lazyInfoEl = el.querySelector("#dii-lazy-info");
@@ -563,6 +573,14 @@ await foundry.applications.api.DialogV2.wait({
         tokenBtn.addEventListener("click", () => {
             const actorUuid = canvas?.tokens?.controlled?.[0]?.actor?.uuid;
             if (!actorUuid) return ui.notifications.warn(CONFIG.notifications.noTokenSelected);
+            uuidInp.value = actorUuid;
+            inspectUuid(actorUuid);
+        });
+
+        targetBtn.addEventListener("click", () => {
+            const targetToken = game.user?.targets?.first();
+            const actorUuid = targetToken?.actor?.uuid;
+            if (!actorUuid) return ui.notifications.warn(CONFIG.notifications.noTokenTargeted);
             uuidInp.value = actorUuid;
             inspectUuid(actorUuid);
         });
