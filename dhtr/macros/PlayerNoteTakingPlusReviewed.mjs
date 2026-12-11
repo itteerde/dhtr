@@ -103,7 +103,7 @@ const CONFIG = {
         replaceConfirmBody: "<p>This will permanently delete all <strong>{existing}</strong> existing item(s) and replace them with the <strong>{incoming}</strong> imported item(s).</p><p style=\"opacity:0.7;font-size:12px;\">A one-slot backup of your current library is kept.</p><p>Are you sure you want to continue?</p>",
         paletteSymbolsHeading: "Unicode & Quick Symbols",
         paletteSnippetsHeading: "Template Snippets",
-        paletteHint: "Click to insert at cursor • Drag buttons, categories, or templates to reorder.",
+        paletteHint: "Click to insert at cursor • Hold & drag buttons, categories, or templates to reorder.",
         paletteSymbolCharPlaceholder: "Char (e.g. ☐)",
         paletteSymbolLabelPlaceholder: "Tooltip / label",
         paletteSnippetTitlePlaceholder: "Template button label...",
@@ -1665,8 +1665,8 @@ await foundry.applications.api.DialogV2.wait({
                     const palResetBtn = pEl.querySelector("#ccs-pal-reset");
 
                     // Keep editor focus intact when clicking insert buttons inside the popout.
-                    const preventFocusSteal = (btn) => {
-                        btn.addEventListener("mousedown", (e) => e.preventDefault());
+                    const preventFocusSteal = (elBtn) => {
+                        elBtn.addEventListener("mousedown", (e) => e.preventDefault());
                     };
 
                     const movePaletteSymbol = async (movedId, targetId, insertAfter = false) => {
@@ -1729,52 +1729,80 @@ await foundry.applications.api.DialogV2.wait({
                     const renderSymbols = () => {
                         symGrid.innerHTML = "";
                         for (const sym of paletteData.symbols) {
-                            const btn = document.createElement("button");
-                            btn.type = "button";
-                            btn.draggable = true;
-                            btn.style.cssText = "flex:0 0 auto;width:auto;min-width:32px;height:28px;padding:0 7px;font-size:14px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;";
-                            btn.title = `${sym.label} (${sym.char}) — Click to insert, drag to reorder`;
-                            btn.textContent = sym.char;
-                            preventFocusSteal(btn);
-                            btn.addEventListener("click", () => {
-                                insertIntoEditorAtCursor({ text: sym.char });
+                            // Use <span role="button"> instead of <button> so Chromium/Foundry never swallows
+                            // HTML5 drag-and-drop initiation on click-and-hold while keeping click-to-insert crisp.
+                            const chipBtn = document.createElement("span");
+                            chipBtn.setAttribute("role", "button");
+                            chipBtn.tabIndex = 0;
+                            chipBtn.draggable = true;
+                            chipBtn.style.cssText = "flex:0 0 auto;min-width:32px;height:28px;padding:0 7px;font-size:14px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;user-select:none;border-radius:4px;border:1px solid var(--color-border-light-tertiary);background:rgba(255,255,255,0.08);transition:background 0.1s ease;";
+                            chipBtn.title = `${sym.label} (${sym.char}) — Click to insert, hold & drag to reorder`;
+                            chipBtn.textContent = sym.char;
+
+                            let didDrag = false;
+
+                            chipBtn.addEventListener("mouseenter", () => {
+                                if (!palDragState) chipBtn.style.background = "rgba(255,255,255,0.16)";
+                            });
+                            chipBtn.addEventListener("mouseleave", () => {
+                                chipBtn.style.background = "rgba(255,255,255,0.08)";
                             });
 
-                            btn.addEventListener("dragstart", (e) => {
+                            chipBtn.addEventListener("click", (e) => {
+                                if (didDrag) {
+                                    didDrag = false;
+                                    return;
+                                }
+                                e.preventDefault();
+                                insertIntoEditorAtCursor({ text: sym.char });
+                            });
+                            chipBtn.addEventListener("keydown", (e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    insertIntoEditorAtCursor({ text: sym.char });
+                                }
+                            });
+
+                            chipBtn.addEventListener("dragstart", (e) => {
+                                didDrag = true;
                                 e.stopPropagation();
                                 palDragState = { type: "sym", id: sym.id };
+                                chipBtn.style.opacity = "0.45";
                                 e.dataTransfer.effectAllowed = "move";
                                 e.dataTransfer.setData("text/plain", sym.id);
                             });
-                            btn.addEventListener("dragover", (e) => {
+                            chipBtn.addEventListener("dragover", (e) => {
                                 if (palDragState?.type !== "sym" || palDragState.id === sym.id) return;
                                 e.preventDefault();
-                                const rect = btn.getBoundingClientRect();
+                                e.dataTransfer.dropEffect = "move";
+                                const rect = chipBtn.getBoundingClientRect();
                                 const isLeft = (e.clientX - rect.left) < rect.width / 2;
-                                btn.style.boxShadow = isLeft
+                                chipBtn.style.boxShadow = isLeft
                                     ? "inset 3px 0 0 var(--color-border-highlight)"
                                     : "inset -3px 0 0 var(--color-border-highlight)";
                             });
-                            btn.addEventListener("dragleave", () => {
-                                btn.style.boxShadow = "";
+                            chipBtn.addEventListener("dragleave", () => {
+                                chipBtn.style.boxShadow = "";
                             });
-                            btn.addEventListener("drop", async (e) => {
+                            chipBtn.addEventListener("drop", async (e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                btn.style.boxShadow = "";
+                                chipBtn.style.boxShadow = "";
                                 if (palDragState?.type !== "sym") return;
-                                const rect = btn.getBoundingClientRect();
+                                const rect = chipBtn.getBoundingClientRect();
                                 const insertAfter = (e.clientX - rect.left) >= rect.width / 2;
                                 const movedId = palDragState.id;
                                 palDragState = null;
                                 await movePaletteSymbol(movedId, sym.id, insertAfter);
                             });
-                            btn.addEventListener("dragend", () => {
+                            chipBtn.addEventListener("dragend", () => {
                                 palDragState = null;
-                                btn.style.boxShadow = "";
+                                chipBtn.style.opacity = "";
+                                chipBtn.style.boxShadow = "";
+                                setTimeout(() => { didDrag = false; }, 0);
                             });
 
-                            symGrid.appendChild(btn);
+                            symGrid.appendChild(chipBtn);
                         }
 
                         symEditor.style.display = editingSymbols ? "flex" : "none";
