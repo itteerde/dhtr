@@ -62,6 +62,35 @@ function resolveFormulaNumber(raw, rollData) {
     }
 }
 
+const SUBCLASS_TIER_ORDER = {
+    foundation: 1,
+    specialization: 2,
+    mastery: 3,
+};
+
+/**
+ * Returns true if an item/feature is currently active/unlocked on the Actor.
+ */
+function isItemUnlocked(item, actor) {
+    if (item.system?.disabled === true) return false;
+
+    // Exclude vaulted domain cards
+    if (item.type === "domainCard" && item.system?.inVault === true) return false;
+
+    // Gate subclass features by the granting subclass's `featureState` (1=foundation, 2=specialization, 3=mastery)
+    const granter = item.system?.granter;
+    if (item.type === "feature" && granter?.type === "subclass" && granter?.id) {
+        const subclassItem = actor.items.get(granter.id);
+        if (subclassItem) {
+            const unlockedState = Number(subclassItem.system?.featureState ?? 1);
+            const requiredTier = SUBCLASS_TIER_ORDER[String(granter.identifier ?? "").toLowerCase()] ?? 1;
+            if (requiredTier > unlockedState) return false;
+        }
+    }
+
+    return true;
+}
+
 /**
  * Extracts normalized resource & loadout telemetry from a Foundryborn Daggerheart Actor.
  */
@@ -123,9 +152,9 @@ function extractActorTelemetry(actor) {
         allowedTypes.push("ancestry", "community", "subclass", "class");
     }
 
-    const candidateItems = actor.items.filter((i) => allowedTypes.includes(i.type));
-    // Exclude vaulted domain cards (inVault === true)
-    const activeItems = candidateItems.filter((i) => !(i.type === "domainCard" && i.system?.inVault === true));
+    const activeItems = actor.items.filter(
+        (i) => allowedTypes.includes(i.type) && isItemUnlocked(i, actor)
+    );
 
     const mappedLoadout = activeItems.map((item) => {
         const usageBadges = [];
@@ -170,7 +199,10 @@ function extractActorTelemetry(actor) {
             tag = `${dom} L${item.system?.level ?? 1}`;
         } else if (item.type === "feature") {
             const granterType = item.system?.granter?.type;
-            tag = granterType ? granterType[0].toUpperCase() + granterType.slice(1) : "Feature";
+            const granterId = item.system?.granter?.identifier;
+            tag = granterType
+                ? `${granterType[0].toUpperCase() + granterType.slice(1)}${granterId ? ` (${granterId})` : ""}`
+                : "Feature";
         } else {
             tag = item.type;
         }
