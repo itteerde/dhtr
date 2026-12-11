@@ -3,7 +3,7 @@
  * DAGGERHEART PARTY OVERVIEW — FOUNDRY VTT v14 (Foundryborn System v2.13+)
  * ============================================================================
  * - Read-only telemetry of tracked Actors (HP, Stress, Armor, Hope, Loadouts).
- * - Persists ONLY macro configuration & tracked UUIDs on `game.user` flags.
+ * - Persists ONLY macro configuration, tracked UUIDs, and UI collapse state on `game.user` flags.
  * - Drag & Drop Actors from Sidebar or Tokens from Canvas to add.
  * - Drag cards horizontally to reorder when Sort Mode is set to "Manual".
  * ============================================================================
@@ -17,7 +17,7 @@ const CONFIG = {
     // ApplicationV2 Window Settings
     appId: "dh-party-overview-app",
     windowTitle: "Daggerheart — Party Overview",
-    defaultWidth: 900,
+    defaultWidth: 940,
     defaultHeight: "auto",
 
     // Default User Flag State (overridden once saved to game.user)
@@ -25,6 +25,10 @@ const CONFIG = {
         actorUuids: [],       // Array of Actor UUIDs in manual order
         sortMode: "manual",   // "manual" | "alpha"
         onlineOnly: false,    // Filter to actors with at least one active non-GM owner
+        collapsed: {          // Persisted collapsible section states
+            loadout: false,
+            features: false,
+        },
     },
 
     // Debug Mode: Adds a "</>" button to each PC card that dumps Actor & Item schema to Console
@@ -33,7 +37,7 @@ const CONFIG = {
     // Daggerheart Rules & Item Type Config
     baseMaxHope: 6,
     loadoutItemTypes: ["domainCard", "feature"],
-    // Set to true if you also want Ancestry / Community / Subclass cards listed in the loadout pills
+    // Set to true if you also want Ancestry / Community / Subclass cards listed under Features
     includeHeritageCards: false,
 };
 
@@ -92,7 +96,79 @@ function isItemUnlocked(item, actor) {
 }
 
 /**
- * Extracts normalized resource & loadout telemetry from a Foundryborn Daggerheart Actor.
+ * Normalizes a single capability/card item for display.
+ */
+function mapCapabilityItem(item, rollData) {
+    const usageBadges = [];
+    let isDepleted = false;
+
+    // A. Item-level Resource (e.g., Seraph "Prayer Dice" with type: "diceValue")
+    const res = item.system?.resource;
+    if (res && typeof res === "object") {
+        const val = Number(res.value ?? 0);
+        const max = resolveFormulaNumber(res.max, rollData);
+        const dieTag = res.dieFaces ? ` ${res.dieFaces}` : "";
+        if (max !== null && max > 0) {
+            usageBadges.push(`${val}/${max}${dieTag}`);
+            if (val <= 0) isDepleted = true;
+        } else if (val > 0 || res.type === "diceValue") {
+            usageBadges.push(`${val}${dieTag}`);
+        }
+    }
+
+    // B. Action-level Limited Uses (e.g., "Bold Presence", "Boon: Never Say Die", "Leadership at Sea")
+    const actions = Object.values(item.system?.actions ?? {});
+    for (const act of actions) {
+        const maxUses = resolveFormulaNumber(act.uses?.max, rollData);
+        if (maxUses !== null && maxUses > 0) {
+            const usedOrRemaining = act.uses?.value;
+            const recovery = act.uses?.recovery ? `/${act.uses.recovery.replace("Rest", "")}` : "";
+            if (usedOrRemaining === null || usedOrRemaining === undefined) {
+                usageBadges.push(`0/${maxUses}${recovery}`);
+            } else {
+                usageBadges.push(`${usedOrRemaining}/${maxUses}${recovery}`);
+                if (Number(usedOrRemaining) >= maxUses) isDepleted = true;
+            }
+        }
+    }
+
+    const usageLabel = usageBadges.length ? usageBadges.join(" • ") : null;
+
+    // Subtitle & Category Badge
+    let subtitle = "";
+    let domainKey = "";
+    if (item.type === "domainCard") {
+        domainKey = String(item.system?.domain ?? "").toLowerCase();
+        const domLabel = domainKey ? domainKey[0].toUpperCase() + domainKey.slice(1) : "Domain";
+        const lvl = item.system?.level ?? 1;
+        const recall = item.system?.recallCost;
+        subtitle = `${domLabel} • L${lvl}${recall !== null && recall !== undefined ? ` • Recall ${recall}` : ""}`;
+    } else if (item.type === "feature") {
+        const granterType = item.system?.granter?.type;
+        const granterId = item.system?.granter?.identifier;
+        subtitle = granterType
+            ? `${granterType[0].toUpperCase() + granterType.slice(1)}${granterId ? ` (${granterId})` : ""}`
+            : "Feature";
+    } else {
+        subtitle = item.type[0].toUpperCase() + item.type.slice(1);
+    }
+
+    return {
+        id: item.id,
+        name: item.name,
+        type: item.type,
+        domainKey,
+        subtitle,
+        img: item.img || "icons/svg/mystery-man.svg",
+        recallCost: item.system?.recallCost ?? null,
+        usageLabel,
+        isDepleted,
+        description: item.system?.description || "<em>No description available.</em>",
+    };
+}
+
+/**
+ * Extracts normalized resource, loadout, and feature telemetry from a Foundryborn Daggerheart Actor.
  */
 function extractActorTelemetry(actor) {
     const sys = actor.system;
@@ -146,7 +222,7 @@ function extractActorTelemetry(actor) {
     const major = rollData.damageThresholds?.major ?? sys.damageThresholds?.major ?? "—";
     const severe = rollData.damageThresholds?.severe ?? sys.damageThresholds?.severe ?? "—";
 
-    // 5. Loadout & Limited-Use Capabilities
+    // 5. Separated Loadout (Domain Cards) & Features
     const allowedTypes = [...CONFIG.loadoutItemTypes];
     if (CONFIG.includeHeritageCards) {
         allowedTypes.push("ancestry", "community", "subclass", "class");
@@ -156,75 +232,15 @@ function extractActorTelemetry(actor) {
         (i) => allowedTypes.includes(i.type) && isItemUnlocked(i, actor)
     );
 
-    const mappedLoadout = activeItems.map((item) => {
-        const usageBadges = [];
-        let isDepleted = false;
+    const loadoutCards = activeItems
+        .filter((i) => i.type === "domainCard")
+        .map((i) => mapCapabilityItem(i, rollData))
+        .sort((a, b) => a.name.localeCompare(b.name));
 
-        // A. Item-level Resource (e.g., Seraph "Prayer Dice" with type: "diceValue")
-        const res = item.system?.resource;
-        if (res && typeof res === "object") {
-            const val = Number(res.value ?? 0);
-            const max = resolveFormulaNumber(res.max, rollData);
-            const dieTag = res.dieFaces ? ` ${res.dieFaces}` : "";
-            if (max !== null && max > 0) {
-                usageBadges.push(`${val}/${max}${dieTag}`);
-                if (val <= 0) isDepleted = true;
-            } else if (val > 0 || res.type === "diceValue") {
-                usageBadges.push(`${val}${dieTag}`);
-            }
-        }
-
-        // B. Action-level Limited Uses (e.g., "Bold Presence", "Boon: Never Say Die", "Leadership at Sea")
-        const actions = Object.values(item.system?.actions ?? {});
-        for (const act of actions) {
-            const maxUses = resolveFormulaNumber(act.uses?.max, rollData);
-            if (maxUses !== null && maxUses > 0) {
-                const usedOrRemaining = act.uses?.value;
-                const recovery = act.uses?.recovery ? `/${act.uses.recovery.replace("Rest", "")}` : "";
-                if (usedOrRemaining === null || usedOrRemaining === undefined) {
-                    usageBadges.push(`0/${maxUses}${recovery}`);
-                } else {
-                    usageBadges.push(`${usedOrRemaining}/${maxUses}${recovery}`);
-                    if (Number(usedOrRemaining) >= maxUses) isDepleted = true;
-                }
-            }
-        }
-
-        const usageLabel = usageBadges.length ? usageBadges.join(" • ") : null;
-
-        // Determine clean subtitle/tag (Domain for domainCards, Granter type for features)
-        let tag = "";
-        if (item.type === "domainCard") {
-            const dom = item.system?.domain ? item.system.domain[0].toUpperCase() + item.system.domain.slice(1) : "Domain";
-            tag = `${dom} L${item.system?.level ?? 1}`;
-        } else if (item.type === "feature") {
-            const granterType = item.system?.granter?.type;
-            const granterId = item.system?.granter?.identifier;
-            tag = granterType
-                ? `${granterType[0].toUpperCase() + granterType.slice(1)}${granterId ? ` (${granterId})` : ""}`
-                : "Feature";
-        } else {
-            tag = item.type;
-        }
-
-        return {
-            id: item.id,
-            name: item.name,
-            type: item.type,
-            tag,
-            img: item.img,
-            recallCost: item.system?.recallCost ?? null,
-            usageLabel,
-            isDepleted,
-            description: item.system?.description || "<em>No description available.</em>",
-        };
-    });
-
-    // Sort loadout: Domain Cards first, then Features
-    mappedLoadout.sort((a, b) => {
-        if (a.type !== b.type) return a.type === "domainCard" ? -1 : 1;
-        return a.name.localeCompare(b.name);
-    });
+    const features = activeItems
+        .filter((i) => i.type !== "domainCard")
+        .map((i) => mapCapabilityItem(i, rollData))
+        .sort((a, b) => a.name.localeCompare(b.name));
 
     // 6. Active Player Ownership Check
     const activePlayerOwners = game.users.filter(
@@ -242,7 +258,8 @@ function extractActorTelemetry(actor) {
         hope,
         evasion,
         thresholds: `${major} / ${severe}`,
-        loadout: mappedLoadout,
+        loadoutCards,
+        features,
         isPlayerOnline: activePlayerOwners.length > 0,
         ownerNames: activePlayerOwners.map((u) => u.name).join(", "),
     };
@@ -276,6 +293,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         actions: {
             toggleSort: DaggerheartPartyOverviewApp.#onToggleSort,
             toggleOnline: DaggerheartPartyOverviewApp.#onToggleOnline,
+            toggleSection: DaggerheartPartyOverviewApp.#onToggleSection,
             removeActor: DaggerheartPartyOverviewApp.#onRemoveActor,
             openSheet: DaggerheartPartyOverviewApp.#onOpenSheet,
             inspectLoadout: DaggerheartPartyOverviewApp.#onInspectLoadout,
@@ -412,7 +430,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     `;
 
         const cardsHTML = members.length
-            ? members.map((m) => this._renderMemberCard(m, cfg.sortMode === "manual")).join("")
+            ? members.map((m) => this._renderMemberCard(m, cfg)).join("")
             : `<div class="dh-po-empty">
            <i class="fa-solid fa-users-viewfinder"></i>
            <p>${totalCount === 0
@@ -426,7 +444,54 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         return wrapper;
     }
 
-    _renderMemberCard(m, isDraggable) {
+    _renderItemEntry(actorUuid, item) {
+        return `
+      <button type="button"
+        class="dh-entry-row is-${escapeHTML(item.type)} ${item.isDepleted ? "is-depleted" : ""}"
+        data-action="inspectCard"
+        data-uuid="${escapeHTML(actorUuid)}"
+        data-item-id="${escapeHTML(item.id)}"
+        title="Click to inspect ${escapeHTML(item.name)}">
+        <img class="dh-entry-img" src="${escapeHTML(item.img)}" alt="" loading="lazy" />
+        <div class="dh-entry-body">
+          <span class="dh-entry-name">${escapeHTML(item.name)}</span>
+          <span class="dh-entry-sub">${escapeHTML(item.subtitle)}</span>
+        </div>
+        ${item.usageLabel ? `<span class="dh-entry-uses">${escapeHTML(item.usageLabel)}</span>` : ""}
+      </button>
+    `;
+    }
+
+    _renderCollapsibleSection({ sectionKey, title, icon, items, actorUuid, isCollapsed, emptyText }) {
+        const listHTML = items.length
+            ? items.map((item) => this._renderItemEntry(actorUuid, item)).join("")
+            : `<div class="dh-po-muted">${escapeHTML(emptyText)}</div>`;
+
+        return `
+      <section class="dh-pc-section ${isCollapsed ? "is-collapsed" : ""}">
+        <button type="button"
+          class="dh-section-toggle"
+          data-action="toggleSection"
+          data-section="${escapeHTML(sectionKey)}"
+          aria-expanded="${!isCollapsed}"
+          title="${isCollapsed ? `Expand ${title}` : `Collapse ${title}`}">
+          <span class="dh-section-title">
+            <i class="fa-solid ${isCollapsed ? "fa-caret-right" : "fa-caret-down"} dh-caret"></i>
+            <i class="${escapeHTML(icon)} dh-sec-icon"></i>
+            <span>${escapeHTML(title)}</span>
+          </span>
+          <span class="dh-section-count">${items.length}</span>
+        </button>
+        <div class="dh-section-body">
+          ${listHTML}
+        </div>
+      </section>
+    `;
+    }
+
+    _renderMemberCard(m, cfg) {
+        const isDraggable = cfg.sortMode === "manual";
+
         const renderPips = (current, max, cssClass, tooltipPrefix) => {
             if (!max || max <= 0) return `<span class="dh-po-num">${current}</span>`;
             const filled = Math.min(Math.max(current, 0), max);
@@ -437,28 +502,31 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
             return `<div class="dh-pip-row" title="${escapeHTML(tooltipPrefix)}: ${current} / ${max}">${pips}</div><span class="dh-po-num">${current}/${max}</span>`;
         };
 
-        const loadoutBadges = m.loadout.length
-            ? m.loadout
-                .map(
-                    (item) => `
-            <button type="button"
-              class="dh-card-pill is-${escapeHTML(item.type)} ${item.isDepleted ? "is-depleted" : ""}"
-              data-action="inspectCard"
-              data-uuid="${escapeHTML(m.uuid)}"
-              data-item-id="${escapeHTML(item.id)}"
-              title="${escapeHTML(item.name)} (${escapeHTML(item.tag)})${item.usageLabel ? ` — Uses: ${escapeHTML(item.usageLabel)}` : ""}">
-              <span class="dh-card-name">${escapeHTML(item.name)}</span>
-              ${item.usageLabel ? `<span class="dh-card-uses">${escapeHTML(item.usageLabel)}</span>` : ""}
-            </button>`
-                )
-                .join("")
-            : `<span class="dh-po-muted">No active loadout items</span>`;
-
         const debugBtn = CONFIG.debugMode
             ? `<button type="button" class="dh-icon-btn" data-action="debugDump" data-uuid="${escapeHTML(m.uuid)}" title="Dump Derived & Raw Schema to Console (F12)">
            <i class="fa-solid fa-code"></i>
          </button>`
             : "";
+
+        const loadoutSection = this._renderCollapsibleSection({
+            sectionKey: "loadout",
+            title: "Loadout",
+            icon: "fa-solid fa-cards-blank fa-clone",
+            items: m.loadoutCards,
+            actorUuid: m.uuid,
+            isCollapsed: Boolean(cfg.collapsed?.loadout),
+            emptyText: "No active domain cards",
+        });
+
+        const featuresSection = this._renderCollapsibleSection({
+            sectionKey: "features",
+            title: "Features",
+            icon: "fa-solid fa-sparkles fa-star",
+            items: m.features,
+            actorUuid: m.uuid,
+            isCollapsed: Boolean(cfg.collapsed?.features),
+            emptyText: "No active features",
+        });
 
         return `
       <article class="dh-pc-card" data-uuid="${escapeHTML(m.uuid)}" ${isDraggable ? 'draggable="true"' : ""}>
@@ -476,8 +544,8 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
           </div>
           <div class="dh-pc-card-actions">
             ${debugBtn}
-            <button type="button" class="dh-icon-btn" data-action="inspectLoadout" data-uuid="${escapeHTML(m.uuid)}" title="Popout Full Capabilities & Loadout">
-              <i class="fa-solid fa-layer-group"></i>
+            <button type="button" class="dh-icon-btn" data-action="inspectLoadout" data-uuid="${escapeHTML(m.uuid)}" title="Popout Full Loadout & Features">
+              <i class="fa-solid fa-up-right-from-square"></i>
             </button>
             <button type="button" class="dh-icon-btn is-danger" data-action="removeActor" data-uuid="${escapeHTML(m.uuid)}" title="Remove from Tracker">
               <i class="fa-solid fa-xmark"></i>
@@ -504,14 +572,8 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
           </div>
         </div>
 
-        <div class="dh-pc-loadout">
-          <div class="dh-loadout-header">
-            <span>Loadout & Features (${m.loadout.length})</span>
-          </div>
-          <div class="dh-loadout-list">
-            ${loadoutBadges}
-          </div>
-        </div>
+        ${loadoutSection}
+        ${featuresSection}
       </article>
     `;
     }
@@ -623,6 +685,18 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         await this.updateUserConfig({ onlineOnly: !this.userConfig.onlineOnly });
     }
 
+    static async #onToggleSection(event, target) {
+        const sectionKey = target.dataset.section;
+        if (!sectionKey) return;
+        const currentCollapsed = this.userConfig.collapsed ?? {};
+        await this.updateUserConfig({
+            collapsed: {
+                ...currentCollapsed,
+                [sectionKey]: !currentCollapsed[sectionKey],
+            },
+        });
+    }
+
     static async #onRemoveActor(event, target) {
         const uuid = target.dataset.uuid;
         const doc = fromUuidSync(uuid);
@@ -653,31 +727,40 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         if (!actor) return;
 
         const telemetry = extractActorTelemetry(actor);
-        const itemsHTML = telemetry.loadout.length
-            ? telemetry.loadout
+
+        const renderGroup = (title, items) => {
+            if (!items.length) return "";
+            const cards = items
                 .map(
                     (item) => `
-            <div style="border:1px solid var(--color-border-light-tertiary); border-radius:6px; padding:8px 10px; margin-bottom:8px; background:rgba(0,0,0,0.15);">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
-                <strong style="font-size:1.05em;">${escapeHTML(item.name)}</strong>
-                <span style="font-size:0.85em; opacity:0.85;">
-                  ${escapeHTML(item.tag)}${item.recallCost !== null ? ` • Recall: ${item.recallCost}` : ""}${item.usageLabel ? ` • <strong>Uses: ${escapeHTML(item.usageLabel)}</strong>` : ""}
-                </span>
+          <div style="border:1px solid var(--color-border-light-tertiary); border-radius:6px; padding:8px 10px; margin-bottom:8px; background:rgba(0,0,0,0.18);">
+            <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+              <img src="${escapeHTML(item.img)}" alt="" style="width:28px; height:28px; border-radius:4px; object-fit:cover; border:1px solid rgba(255,255,255,0.2);" />
+              <div style="flex:1; min-width:0;">
+                <div style="font-weight:700; font-size:1.02em;">${escapeHTML(item.name)}</div>
+                <div style="font-size:0.82em; opacity:0.8;">${escapeHTML(item.subtitle)}</div>
               </div>
-              <div style="font-size:0.92em; line-height:1.4;">${item.description}</div>
-            </div>`
+              ${item.usageLabel ? `<span style="padding:2px 6px; border-radius:4px; font-weight:700; font-size:0.82em; background:rgba(212,175,55,0.25); color:#f2cc60;">${escapeHTML(item.usageLabel)}</span>` : ""}
+            </div>
+            <div style="font-size:0.92em; line-height:1.4;">${item.description}</div>
+          </div>`
                 )
-                .join("")
-            : `<p>No active loadout items or features found on ${escapeHTML(actor.name)}.</p>`;
+                .join("");
+            return `<h3 style="margin:6px 0 8px; font-size:0.95em; text-transform:uppercase; letter-spacing:0.05em; opacity:0.85;">${escapeHTML(title)} (${items.length})</h3>${cards}`;
+        };
+
+        const contentHTML =
+            renderGroup("Loadout", telemetry.loadoutCards) + renderGroup("Features", telemetry.features) ||
+            `<p>No active loadout items or features found on ${escapeHTML(actor.name)}.</p>`;
 
         new foundry.applications.api.DialogV2({
             window: {
-                title: `${actor.name} — Loadout & Capabilities`,
+                title: `${actor.name} — Loadout & Features`,
                 icon: "fa-solid fa-layer-group",
                 resizable: true,
             },
-            position: { width: 540, height: 560 },
-            content: `<div style="max-height:480px; overflow-y:auto; padding-right:4px;">${itemsHTML}</div>`,
+            position: { width: 540, height: 580 },
+            content: `<div style="max-height:500px; overflow-y:auto; padding-right:4px;">${contentHTML}</div>`,
             buttons: [{ action: "close", label: "Close", default: true }],
         }).render(true);
     }
@@ -688,7 +771,8 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         if (!actor) return;
 
         const telemetry = extractActorTelemetry(actor);
-        const item = telemetry.loadout.find((i) => i.id === target.dataset.itemId);
+        const allItems = [...telemetry.loadoutCards, ...telemetry.features];
+        const item = allItems.find((i) => i.id === target.dataset.itemId);
         if (!item) return;
 
         new foundry.applications.api.DialogV2({
@@ -699,10 +783,14 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
             },
             position: { width: 440 },
             content: `
-        <div style="display:flex; flex-direction:column; gap:8px;">
-          <div style="display:flex; justify-content:space-between; font-size:0.9em; opacity:0.85; border-bottom:1px solid var(--color-border-light-tertiary); padding-bottom:4px;">
-            <span><strong>${escapeHTML(item.tag)}</strong>${item.recallCost !== null ? ` (Recall Cost: ${item.recallCost})` : ""}</span>
-            ${item.usageLabel ? `<span>Uses: <strong>${escapeHTML(item.usageLabel)}</strong></span>` : ""}
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <div style="display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--color-border-light-tertiary); padding-bottom:8px;">
+            <img src="${escapeHTML(item.img)}" alt="" style="width:36px; height:36px; border-radius:6px; object-fit:cover; border:1px solid rgba(255,255,255,0.2);" />
+            <div style="flex:1;">
+              <div style="font-weight:700; font-size:1.05em;">${escapeHTML(item.name)}</div>
+              <div style="font-size:0.85em; opacity:0.82;">${escapeHTML(item.subtitle)}</div>
+            </div>
+            ${item.usageLabel ? `<span style="padding:2px 7px; border-radius:4px; font-weight:700; font-size:0.85em; background:rgba(212,175,55,0.25); color:#f2cc60;">${escapeHTML(item.usageLabel)}</span>` : ""}
           </div>
           <div style="line-height:1.45;">${item.description}</div>
         </div>
@@ -788,8 +876,9 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       }
       #${CONFIG.appId} .dh-po-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+        grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
         gap: 10px;
+        align-items: start;
       }
       #${CONFIG.appId} .dh-po-empty {
         grid-column: 1 / -1;
@@ -809,7 +898,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         gap: 8px;
         padding: 10px;
         border-radius: 8px;
-        background: rgba(20, 20, 26, 0.75);
+        background: rgba(20, 20, 26, 0.78);
         border: 1px solid rgba(255, 255, 255, 0.12);
         transition: transform 0.12s ease, border-color 0.12s ease;
       }
@@ -829,11 +918,11 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         gap: 8px;
       }
       #${CONFIG.appId} .dh-pc-avatar {
-        width: 40px;
-        height: 40px;
+        width: 42px;
+        height: 42px;
         border-radius: 6px;
         object-fit: cover;
-        border: 1px solid rgba(255, 255, 255, 0.2);
+        border: 1px solid rgba(255, 255, 255, 0.22);
         cursor: pointer;
         flex-shrink: 0;
       }
@@ -956,64 +1045,142 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         opacity: 0.85;
         text-align: right;
       }
-      #${CONFIG.appId} .dh-pc-loadout {
+
+      /* Collapsible Sections */
+      #${CONFIG.appId} .dh-pc-section {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        padding-top: 6px;
+      }
+      #${CONFIG.appId} .dh-section-toggle {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        width: 100%;
+        padding: 3px 6px;
+        border-radius: 4px;
+        border: 1px solid transparent;
+        background: rgba(255, 255, 255, 0.04);
+        color: inherit;
+        cursor: pointer;
+        font-size: 0.75rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        opacity: 0.88;
+      }
+      #${CONFIG.appId} .dh-section-toggle:hover {
+        background: rgba(255, 255, 255, 0.1);
+        opacity: 1;
+      }
+      #${CONFIG.appId} .dh-section-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      #${CONFIG.appId} .dh-caret {
+        width: 10px;
+        text-align: center;
+        opacity: 0.75;
+      }
+      #${CONFIG.appId} .dh-sec-icon {
+        color: #d4af37;
+        font-size: 0.72rem;
+      }
+      #${CONFIG.appId} .dh-section-count {
+        padding: 0 6px;
+        border-radius: 999px;
+        font-size: 0.7rem;
+        background: rgba(255, 255, 255, 0.1);
+      }
+      #${CONFIG.appId} .dh-pc-section.is-collapsed .dh-section-body {
+        display: none;
+      }
+      #${CONFIG.appId} .dh-section-body {
         display: flex;
         flex-direction: column;
         gap: 4px;
       }
-      #${CONFIG.appId} .dh-loadout-header {
-        font-size: 0.75rem;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        opacity: 0.75;
-      }
-      #${CONFIG.appId} .dh-loadout-list {
+
+      /* Rich Capability / Card Entry Rows */
+      #${CONFIG.appId} .dh-entry-row {
         display: flex;
-        flex-wrap: wrap;
-        gap: 4px;
-      }
-      #${CONFIG.appId} .dh-card-pill {
-        display: inline-flex;
         align-items: center;
-        gap: 5px;
-        padding: 2px 7px;
-        border-radius: 4px;
-        font-size: 0.76rem;
-        background: rgba(255, 255, 255, 0.07);
-        border: 1px solid rgba(255, 255, 255, 0.14);
+        gap: 8px;
+        width: 100%;
+        padding: 4px 6px;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.045);
+        border: 1px solid rgba(255, 255, 255, 0.09);
         color: inherit;
         cursor: pointer;
-        max-width: 100%;
+        text-align: left;
+        transition: background 0.1s ease, border-color 0.1s ease;
       }
-      #${CONFIG.appId} .dh-card-pill.is-domainCard {
-        border-left: 2px solid #d4af37;
+      #${CONFIG.appId} .dh-entry-row.is-domainCard {
+        border-left: 3px solid #d4af37;
       }
-      #${CONFIG.appId} .dh-card-pill:hover {
-        background: rgba(255, 255, 255, 0.16);
-        border-color: rgba(255, 255, 255, 0.3);
+      #${CONFIG.appId} .dh-entry-row.is-feature {
+        border-left: 3px solid #58a6ff;
       }
-      #${CONFIG.appId} .dh-card-pill.is-depleted {
-        opacity: 0.48;
+      #${CONFIG.appId} .dh-entry-row:hover {
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(255, 255, 255, 0.25);
+      }
+      #${CONFIG.appId} .dh-entry-row.is-depleted {
+        opacity: 0.5;
+      }
+      #${CONFIG.appId} .dh-entry-row.is-depleted .dh-entry-name {
         text-decoration: line-through;
       }
-      #${CONFIG.appId} .dh-card-name {
+      #${CONFIG.appId} .dh-entry-img {
+        width: 24px;
+        height: 24px;
+        border-radius: 4px;
+        object-fit: cover;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        flex-shrink: 0;
+        background: rgba(0, 0, 0, 0.35);
+      }
+      #${CONFIG.appId} .dh-entry-body {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-width: 0;
+        line-height: 1.2;
+      }
+      #${CONFIG.appId} .dh-entry-name {
+        font-size: 0.8rem;
+        font-weight: 600;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      #${CONFIG.appId} .dh-card-uses {
-        padding: 0 4px;
-        border-radius: 3px;
+      #${CONFIG.appId} .dh-entry-sub {
+        font-size: 0.69rem;
+        opacity: 0.68;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #${CONFIG.appId} .dh-entry-uses {
+        padding: 2px 6px;
+        border-radius: 4px;
         font-weight: 700;
         font-size: 0.72rem;
-        background: rgba(212, 175, 55, 0.25);
+        background: rgba(212, 175, 55, 0.22);
+        border: 1px solid rgba(212, 175, 55, 0.45);
         color: #f2cc60;
         flex-shrink: 0;
+        font-variant-numeric: tabular-nums;
       }
       #${CONFIG.appId} .dh-po-muted {
-        font-size: 0.78rem;
+        font-size: 0.76rem;
         font-style: italic;
-        opacity: 0.6;
+        opacity: 0.55;
+        padding: 2px 6px;
       }
     `;
         document.head.appendChild(style);
