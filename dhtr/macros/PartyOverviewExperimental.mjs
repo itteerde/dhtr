@@ -4,7 +4,7 @@
  * ============================================================================
  * - Read-only telemetry of tracked Actors (HP, Stress, Armor, Hope, Loadout, Features, Inventory).
  * - Persists ONLY macro configuration, tracked UUIDs, view mode, and UI collapse state on `game.user` flags.
- * - Drag & Drop Actors from Sidebar or Tokens from Canvas to add.
+ * - Drag & Drop World Actors from Sidebar or Tokens from Canvas to add.
  * - Drag cards/rows to reorder when Sort Mode is set to "Manual".
  * ============================================================================
  */
@@ -36,6 +36,9 @@ const CONFIG = {
     // Debug Mode: Adds a "</>" button to each PC card/row that dumps Actor & Item schema to Console
     debugMode: true,
 
+    // Max pips rendered before falling back to a compact progress bar in Full card view
+    maxInlinePips: 12,
+
     // Daggerheart Rules & Item Type Config
     baseMaxHope: 6,
     loadoutItemTypes: ["domainCard", "feature"],
@@ -52,17 +55,21 @@ function escapeHTML(str) {
     return foundry.utils.escapeHTML(String(str ?? ""));
 }
 
+function sanitizeHTML(html) {
+    return foundry.utils.cleanHTML(String(html ?? ""));
+}
+
 /**
- * Evaluates simple numeric/formula max values (e.g., "1", "@system.traits.strength.value")
+ * Evaluates simple numeric/formula max values safely (e.g., "1", "@system.traits.strength.value")
  */
 function resolveFormulaNumber(raw, rollData) {
     if (raw === null || raw === undefined || raw === "") return null;
-    if (typeof raw === "number") return raw;
+    if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
     const str = String(raw).trim();
     if (!isNaN(Number(str))) return Number(str);
     try {
         const replaced = Roll.replaceFormulaData(str, rollData, { missing: "0" });
-        const evaluated = Function(`"use strict"; return (${replaced});`)();
+        const evaluated = Roll.safeEval(replaced);
         return Number.isFinite(evaluated) ? Number(evaluated) : null;
     } catch {
         return null;
@@ -126,19 +133,15 @@ function mapEntryItem(item, rollData) {
         }
     }
 
-    // C. Action-level Limited Uses (e.g., "Bold Presence", "Boon: Never Say Die", "Leadership at Sea")
+    // C. Action-level Limited Uses (value = spent uses; null/undefined = 0 spent)
     const actions = Object.values(item.system?.actions ?? {});
     for (const act of actions) {
         const maxUses = resolveFormulaNumber(act.uses?.max, rollData);
         if (maxUses !== null && maxUses > 0) {
-            const usedOrRemaining = act.uses?.value;
+            const spent = act.uses?.value ?? 0;
             const recovery = act.uses?.recovery ? `/${act.uses.recovery.replace("Rest", "")}` : "";
-            if (usedOrRemaining === null || usedOrRemaining === undefined) {
-                usageBadges.push(`0/${maxUses}${recovery}`);
-            } else {
-                usageBadges.push(`${usedOrRemaining}/${maxUses}${recovery}`);
-                if (Number(usedOrRemaining) >= maxUses) isDepleted = true;
-            }
+            usageBadges.push(`${spent}/${maxUses}${recovery}`);
+            if (Number(spent) >= maxUses) isDepleted = true;
         }
     }
 
@@ -148,38 +151,44 @@ function mapEntryItem(item, rollData) {
     let subtitle = "";
     let domainKey = "";
     const isEquipped = Boolean(item.system?.equipped);
+    const typeStr = String(item.type ?? "");
 
-    if (item.type === "domainCard") {
+    if (typeStr === "domainCard") {
         domainKey = String(item.system?.domain ?? "").toLowerCase();
         const domLabel = domainKey ? domainKey[0].toUpperCase() + domainKey.slice(1) : "Domain";
         const lvl = item.system?.level ?? 1;
         const recall = item.system?.recallCost;
         subtitle = `${domLabel} • L${lvl}${recall !== null && recall !== undefined ? ` • Recall ${recall}` : ""}`;
-    } else if (item.type === "feature") {
+    } else if (typeStr === "feature") {
         const granterType = item.system?.granter?.type;
         const granterId = item.system?.granter?.identifier;
         subtitle = granterType
             ? `${granterType[0].toUpperCase() + granterType.slice(1)}${granterId ? ` (${granterId})` : ""}`
             : "Feature";
-    } else if (item.type === "weapon") {
+    } else if (typeStr === "weapon") {
         const slot = item.system?.secondary ? "Secondary" : "Primary";
         const range = item.system?.attack?.range ? ` • ${item.system.attack.range}` : "";
         subtitle = `${isEquipped ? "Equipped • " : ""}${slot} Weapon${range}`;
-    } else if (item.type === "armor") {
+    } else if (typeStr === "armor") {
         const tier = item.system?.tier ? ` • Tier ${item.system.tier}` : "";
         subtitle = `${isEquipped ? "Equipped Armor" : "Armor"}${tier}`;
-    } else if (item.type === "consumable") {
+    } else if (typeStr === "consumable") {
         subtitle = "Consumable";
-    } else if (item.type === "loot") {
+    } else if (typeStr === "loot") {
         subtitle = "Loot / Gear";
+    } else if (typeStr) {
+        subtitle = typeStr[0].toUpperCase() + typeStr.slice(1);
     } else {
-        subtitle = item.type[0].toUpperCase() + item.type.slice(1);
+        subtitle = "Item";
     }
+
+    const rawDesc = item.system?.description;
+    const description = rawDesc ? sanitizeHTML(rawDesc) : "<em>No description available.</em>";
 
     return {
         id: item.id,
         name: item.name,
-        type: item.type,
+        type: typeStr,
         isEquipped,
         domainKey,
         subtitle,
@@ -187,7 +196,7 @@ function mapEntryItem(item, rollData) {
         recallCost: item.system?.recallCost ?? null,
         usageLabel,
         isDepleted,
-        description: item.system?.description || "<em>No description available.</em>",
+        description,
     };
 }
 
@@ -308,6 +317,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         super(options);
         this._hookIds = [];
         this._draggedUuid = null;
+        this._cachedConfig = null;
         this._injectStyles();
     }
 
@@ -340,12 +350,16 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     /* --------------------------- Flag Management ---------------------------- */
 
     get userConfig() {
-        const saved = game.user.getFlag(CONFIG.flagScope, CONFIG.flagKey) ?? {};
-        return foundry.utils.mergeObject(foundry.utils.deepClone(CONFIG.defaults), saved);
+        if (!this._cachedConfig) {
+            const saved = game.user.getFlag(CONFIG.flagScope, CONFIG.flagKey) ?? {};
+            this._cachedConfig = foundry.utils.mergeObject(foundry.utils.deepClone(CONFIG.defaults), saved);
+        }
+        return this._cachedConfig;
     }
 
     async updateUserConfig(patch) {
         const next = foundry.utils.mergeObject(this.userConfig, patch, { inplace: false });
+        this._cachedConfig = next;
         await game.user.setFlag(CONFIG.flagScope, CONFIG.flagKey, next);
         return next;
     }
@@ -355,6 +369,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     async _onFirstRender(context, options) {
         await super._onFirstRender(context, options);
         this._registerHooks();
+        this._bindDelegatedEvents();
     }
 
     async _onClose(options) {
@@ -372,7 +387,11 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
             }
         };
 
-        const onActor = Hooks.on("updateActor", (actor) => rerenderIfTracked(actor));
+        const onActorUpdate = Hooks.on("updateActor", (actor) => rerenderIfTracked(actor));
+        const onActorDelete = Hooks.on("deleteActor", (actor) => rerenderIfTracked(actor));
+        const onTokenDelete = Hooks.on("deleteToken", (tokenDoc) => {
+            if (tokenDoc?.actor) rerenderIfTracked(tokenDoc.actor);
+        });
         const onItemUpdate = Hooks.on("updateItem", (item) => rerenderIfTracked(item.parent));
         const onItemCreate = Hooks.on("createItem", (item) => rerenderIfTracked(item.parent));
         const onItemDelete = Hooks.on("deleteItem", (item) => rerenderIfTracked(item.parent));
@@ -381,6 +400,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         const onEffectDelete = Hooks.on("deleteActiveEffect", (effect) => rerenderIfTracked(effect.parent));
         const onUserUpdate = Hooks.on("updateUser", (user, changes) => {
             if (user.id === game.user.id && foundry.utils.hasProperty(changes, `flags.${CONFIG.flagScope}.${CONFIG.flagKey}`)) {
+                this._cachedConfig = null;
                 this.render({ force: false });
             }
             if ("active" in changes) {
@@ -389,7 +409,9 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         });
 
         this._hookIds = [
-            ["updateActor", onActor],
+            ["updateActor", onActorUpdate],
+            ["deleteActor", onActorDelete],
+            ["deleteToken", onTokenDelete],
             ["updateItem", onItemUpdate],
             ["createItem", onItemCreate],
             ["deleteItem", onItemDelete],
@@ -414,7 +436,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         const resolved = [];
 
         for (const uuid of cfg.actorUuids) {
-            const doc = fromUuidSync(uuid);
+            const doc = await fromUuid(uuid);
             const actor = doc instanceof Actor ? doc : doc?.actor;
             if (actor) {
                 resolved.push(extractActorTelemetry(actor));
@@ -524,22 +546,22 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     `;
     }
 
+    _renderProgressBar(current, max, cssClass, tooltipPrefix, extraClass = "") {
+        const safeMax = Math.max(0, Number(max ?? 0));
+        const safeCur = Math.max(0, Number(current ?? 0));
+        const pct = safeMax > 0 ? Math.min(100, Math.round((safeCur / safeMax) * 100)) : 0;
+        const label = safeMax > 0 ? `${safeCur}/${safeMax}` : `${safeCur}`;
+
+        return `
+      <div class="dh-bar-cell ${cssClass} ${extraClass}" title="${escapeHTML(tooltipPrefix)}: ${escapeHTML(label)}">
+        <div class="dh-bar-fill" style="width: ${pct}%;"></div>
+        <span class="dh-bar-text">${escapeHTML(label)}</span>
+      </div>
+    `;
+    }
+
     _renderCompactTable(members, cfg) {
         const isDraggable = cfg.sortMode === "manual";
-
-        const renderBar = (current, max, cssClass, tooltipPrefix) => {
-            const safeMax = Math.max(0, Number(max ?? 0));
-            const safeCur = Math.max(0, Number(current ?? 0));
-            const pct = safeMax > 0 ? Math.min(100, Math.round((safeCur / safeMax) * 100)) : 0;
-            const label = safeMax > 0 ? `${safeCur}/${safeMax}` : `${safeCur}`;
-
-            return `
-        <div class="dh-bar-cell ${cssClass}" title="${escapeHTML(tooltipPrefix)}: ${escapeHTML(label)}">
-          <div class="dh-bar-fill" style="width: ${pct}%;"></div>
-          <span class="dh-bar-text">${escapeHTML(label)}</span>
-        </div>
-      `;
-        };
 
         const rowsHTML = members
             .map(
@@ -549,16 +571,16 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
             ${this._renderHeaderBlock(m, { compact: true })}
           </div>
           <div class="dh-compact-col is-stat">
-            ${renderBar(m.hp.value, m.hp.max, "is-hp", "Marked HP")}
+            ${this._renderProgressBar(m.hp.value, m.hp.max, "is-hp", "Marked HP")}
           </div>
           <div class="dh-compact-col is-stat">
-            ${renderBar(m.stress.value, m.stress.max, "is-stress", "Marked Stress")}
+            ${this._renderProgressBar(m.stress.value, m.stress.max, "is-stress", "Marked Stress")}
           </div>
           <div class="dh-compact-col is-stat">
-            ${renderBar(m.armor.value, m.armor.max, "is-armor", `Marked Armor (${m.armor.label})`)}
+            ${this._renderProgressBar(m.armor.value, m.armor.max, "is-armor", `Marked Armor (${m.armor.label})`)}
           </div>
           <div class="dh-compact-col is-stat">
-            ${renderBar(m.hope.value, m.hope.max, "is-hope", "Current Hope")}
+            ${this._renderProgressBar(m.hope.value, m.hope.max, "is-hope", "Current Hope")}
           </div>
         </div>
       `
@@ -631,6 +653,9 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
 
         const renderPips = (current, max, cssClass, tooltipPrefix) => {
             if (!max || max <= 0) return `<span class="dh-po-num">${current}</span>`;
+            if (max > CONFIG.maxInlinePips) {
+                return `${this._renderProgressBar(current, max, cssClass, tooltipPrefix, "is-inline")}`;
+            }
             const filled = Math.min(Math.max(current, 0), max);
             let pips = "";
             for (let i = 0; i < max; i++) {
@@ -703,7 +728,73 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         content.replaceChildren(result);
     }
 
-    /* --------------------------- Drag & Drop Setup -------------------------- */
+    /* --------------------------- Drag & Drop & Keyboard --------------------- */
+
+    _bindDelegatedEvents() {
+        const root = this.element;
+        if (!root) return;
+
+        // Keyboard activation for accessible role="button" elements
+        root.addEventListener("keydown", (ev) => {
+            if (ev.key !== "Enter" && ev.key !== " ") return;
+            const btn = ev.target.closest("[role='button'][data-action]");
+            if (!btn) return;
+            ev.preventDefault();
+            btn.click();
+        });
+
+        // Delegated card/row reordering in Manual sort mode
+        root.addEventListener("dragstart", (ev) => {
+            if (this.userConfig.sortMode !== "manual") return;
+            const el = ev.target.closest(".dh-reorderable[draggable='true']");
+            if (!el) return;
+            this._draggedUuid = el.dataset.uuid;
+            el.classList.add("is-dragging");
+            ev.dataTransfer.effectAllowed = "move";
+            ev.dataTransfer.setData("text/plain", JSON.stringify({ type: "DHCardReorder", uuid: this._draggedUuid }));
+        });
+
+        root.addEventListener("dragend", () => {
+            this._draggedUuid = null;
+            root.querySelectorAll(".dh-reorderable").forEach((c) => c.classList.remove("is-dragging", "is-drag-over"));
+        });
+
+        root.addEventListener("dragover", (ev) => {
+            if (!this._draggedUuid) return;
+            const el = ev.target.closest(".dh-reorderable");
+            if (!el || this._draggedUuid === el.dataset.uuid) return;
+            ev.preventDefault();
+            el.classList.add("is-drag-over");
+        });
+
+        root.addEventListener("dragleave", (ev) => {
+            const el = ev.target.closest(".dh-reorderable");
+            if (!el) return;
+            if (!ev.relatedTarget || !el.contains(ev.relatedTarget)) {
+                el.classList.remove("is-drag-over");
+            }
+        });
+
+        root.addEventListener("drop", async (ev) => {
+            if (!this._draggedUuid) return;
+            const el = ev.target.closest(".dh-reorderable");
+            if (!el || this._draggedUuid === el.dataset.uuid) return;
+
+            ev.preventDefault();
+            ev.stopPropagation();
+
+            const targetUuid = el.dataset.uuid;
+            const list = [...this.userConfig.actorUuids];
+            const fromIdx = list.indexOf(this._draggedUuid);
+            const toIdx = list.indexOf(targetUuid);
+
+            if (fromIdx !== -1 && toIdx !== -1) {
+                const [moved] = list.splice(fromIdx, 1);
+                list.splice(toIdx, 0, moved);
+                await this.updateUserConfig({ actorUuids: list });
+            }
+        });
+    }
 
     _onRender(context, options) {
         super._onRender(context, options);
@@ -716,51 +807,6 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
             },
         });
         dd.bind(this.element);
-
-        if (this.userConfig.sortMode === "manual") {
-            const items = this.element.querySelectorAll(".dh-reorderable[draggable='true']");
-            items.forEach((el) => {
-                el.addEventListener("dragstart", (ev) => {
-                    this._draggedUuid = el.dataset.uuid;
-                    el.classList.add("is-dragging");
-                    ev.dataTransfer.effectAllowed = "move";
-                    ev.dataTransfer.setData("text/plain", JSON.stringify({ type: "DHCardReorder", uuid: this._draggedUuid }));
-                });
-
-                el.addEventListener("dragend", () => {
-                    this._draggedUuid = null;
-                    el.classList.remove("is-dragging");
-                    this.element.querySelectorAll(".dh-reorderable").forEach((c) => c.classList.remove("is-drag-over"));
-                });
-
-                el.addEventListener("dragover", (ev) => {
-                    if (!this._draggedUuid || this._draggedUuid === el.dataset.uuid) return;
-                    ev.preventDefault();
-                    el.classList.add("is-drag-over");
-                });
-
-                el.addEventListener("dragleave", () => {
-                    el.classList.remove("is-drag-over");
-                });
-
-                el.addEventListener("drop", async (ev) => {
-                    if (!this._draggedUuid || this._draggedUuid === el.dataset.uuid) return;
-                    ev.preventDefault();
-                    ev.stopPropagation();
-
-                    const targetUuid = el.dataset.uuid;
-                    const list = [...this.userConfig.actorUuids];
-                    const fromIdx = list.indexOf(this._draggedUuid);
-                    const toIdx = list.indexOf(targetUuid);
-
-                    if (fromIdx !== -1 && toIdx !== -1) {
-                        const [moved] = list.splice(fromIdx, 1);
-                        list.splice(toIdx, 0, moved);
-                        await this.updateUserConfig({ actorUuids: list });
-                    }
-                });
-            });
-        }
     }
 
     async #onDropExternal(event) {
@@ -773,6 +819,11 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
 
         if (!data || data.type === "DHCardReorder") return;
 
+        if (typeof data.uuid === "string" && data.uuid.startsWith("Compendium.")) {
+            ui.notifications.warn("Import the Actor into the World before adding it to the Party Overview.");
+            return;
+        }
+
         let actor = null;
         if (data.type === "Actor") {
             actor = await fromUuid(data.uuid);
@@ -782,7 +833,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         }
 
         if (!actor) {
-            ui.notifications.warn("Only Actors or Tokens can be dropped into the Party Overview.");
+            ui.notifications.warn("Only World Actors or Canvas Tokens can be dropped into the Party Overview.");
             return;
         }
 
@@ -824,7 +875,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
 
     static async #onRemoveActor(event, target) {
         const uuid = target.dataset.uuid;
-        const doc = fromUuidSync(uuid);
+        const doc = await fromUuid(uuid);
         const name = doc?.name ?? "this character";
 
         const confirmed = await foundry.applications.api.DialogV2.confirm({
@@ -841,13 +892,13 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     }
 
     static async #onOpenSheet(event, target) {
-        const doc = fromUuidSync(target.dataset.uuid);
+        const doc = await fromUuid(target.dataset.uuid);
         const actor = doc instanceof Actor ? doc : doc?.actor;
         actor?.sheet?.render(true);
     }
 
     static async #onInspectLoadout(event, target) {
-        const doc = fromUuidSync(target.dataset.uuid);
+        const doc = await fromUuid(target.dataset.uuid);
         const actor = doc instanceof Actor ? doc : doc?.actor;
         if (!actor) return;
 
@@ -893,7 +944,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     }
 
     static async #onInspectCard(event, target) {
-        const doc = fromUuidSync(target.dataset.uuid);
+        const doc = await fromUuid(target.dataset.uuid);
         const actor = doc instanceof Actor ? doc : doc?.actor;
         if (!actor) return;
 
@@ -927,7 +978,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     }
 
     static async #onDebugDump(event, target) {
-        const doc = fromUuidSync(target.dataset.uuid);
+        const doc = await fromUuid(target.dataset.uuid);
         const actor = doc instanceof Actor ? doc : doc?.actor;
         if (!actor) return;
 
@@ -1204,6 +1255,10 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         align-items: center;
         justify-content: center;
       }
+      #${CONFIG.appId} .dh-bar-cell.is-inline {
+        grid-column: 2 / -1;
+        height: 18px;
+      }
       #${CONFIG.appId} .dh-bar-fill {
         position: absolute;
         top: 0;
@@ -1445,9 +1500,10 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
 /*  Macro Execution Entrypoint                                                */
 /* -------------------------------------------------------------------------- */
 
-const existingApp = foundry.applications.instances.get(CONFIG.appId);
-if (existingApp) {
-    existingApp.render({ force: true });
-} else {
+(async () => {
+    const existingApp = foundry.applications.instances.get(CONFIG.appId);
+    if (existingApp) {
+        await existingApp.close({ animate: false });
+    }
     new DaggerheartPartyOverviewApp().render({ force: true });
-}
+})();
