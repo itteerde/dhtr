@@ -5,7 +5,7 @@
 - compact ChatMessage status & dependency rendering, timestamps, sorting, and smart JSON import/export.
  *
 - PATCHED (safety/correctness):
--  - Atomic flag writes via forced replacement ("==key"), single-slot backup before destructive operations
+-  - Atomic flag writes via foundry.data.operators.ForcedReplacement (v14 native), single-slot backup before destructive operations
 -  - Selection is tracked by entry ID (no stale index after drag & drop / delete / merge)
 -  - Merge import no longer uses stale indices
 -  - New-category input visible when library is empty
@@ -592,11 +592,16 @@ const countEntries = (obj) =>
     );
 
 /**
-- Atomic replace of a flag: "==key" forces a full replacement (no merge, no leftovers from deleted
-- categories) in a single update, so there is no window in which the library is unset.
+- Atomic replace of a flag using Foundry v14's ForcedReplacement operator
+- (no merge, no leftovers from deleted categories) in a single update.
  */
-const writeFlag = (key, value) =>
-    game.user.update({ flags: { [FLAG_SCOPE]: { [`==${key}`]: value } } });
+const writeFlag = (key, value) => {
+    const ForcedReplacement = foundry.data?.operators?.ForcedReplacement;
+    const flagUpdate = ForcedReplacement
+        ? { [key]: new ForcedReplacement(value) }
+        : { [`==${key}`]: value };
+    return game.user.update({ flags: { [FLAG_SCOPE]: flagUpdate } });
+};
 
 const buildFlagPayload = (snippetsObj, paletteObj) => ({
     ...snippetsObj,
