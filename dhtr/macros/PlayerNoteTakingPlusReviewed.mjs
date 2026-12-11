@@ -12,7 +12,7 @@
 -  - Inert HTML parsing (DOMParser), cached plain text, debounced search, pure buildIndex()
 -  - Singleton dialog guard (two windows can no longer clobber each other)
 -  - Category-name sanitising (dots, "-=", "==", "__proto__"), canvas guard, Firefox drag fix
--  - Popout Insert Palette DialogV2 (unicode symbols & editable categorized snippets stored in __palette)
+-  - Popout Insert Palette DialogV2 (unicode symbols & editable/cloneable/draggable categorized snippets stored in __palette)
 - 
 - suggested icon: icons/sundries/books/book-open-brown.webp
  */
@@ -47,8 +47,8 @@ const CONFIG = {
     paletteWindow: {
         title: "Insert Symbols & Snippets",
         icon: "fa-solid fa-icons",
-        width: 410,
-        height: 680
+        width: 430,
+        height: 690
     },
     statuses: {
         none: { label: "None", color: "#888888", bg: "rgba(136,136,136,0.18)" },
@@ -103,7 +103,7 @@ const CONFIG = {
         replaceConfirmBody: "<p>This will permanently delete all <strong>{existing}</strong> existing item(s) and replace them with the <strong>{incoming}</strong> imported item(s).</p><p style=\"opacity:0.7;font-size:12px;\">A one-slot backup of your current library is kept.</p><p>Are you sure you want to continue?</p>",
         paletteSymbolsHeading: "Unicode & Quick Symbols",
         paletteSnippetsHeading: "Template Snippets",
-        paletteHint: "Click any symbol or template to insert at the editor cursor.",
+        paletteHint: "Click to insert at cursor • Drag buttons, categories, or templates to reorder.",
         paletteSymbolCharPlaceholder: "Char (e.g. ☐)",
         paletteSymbolLabelPlaceholder: "Tooltip / label",
         paletteSnippetTitlePlaceholder: "Template button label...",
@@ -160,6 +160,7 @@ const CONFIG = {
         saveFailed: "Could not save your library. Your changes are still in this window — export a copy to be safe.",
         paletteEditorUnavailable: "Main editor is not open.",
         paletteSaved: "Insert palette saved.",
+        paletteCloned: "Cloned template \"{title}\".",
         paletteRestored: "Default symbols & template snippets restored.",
         paletteMissingSymbol: "Enter a character or text to insert.",
         paletteMissingSnippet: "Template content cannot be empty."
@@ -233,7 +234,7 @@ const CONFIG = {
                 },
                 {
                     id: "tpl_scene_cue",
-                    title: "Centered Scene Cue",
+                    title: "Centered Scene Card",
                     html: `<div style="text-align: center; padding: 6px 0;"><hr><p style="margin: 4px 0; font-variant: small-caps; letter-spacing: 1.5px;"><strong>— Scene Transition or Dramatic Cue —</strong></p><hr></div>`
                 }
             ]
@@ -1535,7 +1536,8 @@ await foundry.applications.api.DialogV2.wait({
         };
 
         /**
-         * Popout DialogV2 for Unicode / quick symbol buttons and editable categorized HTML templates.
+         * Popout DialogV2 for Unicode / quick symbol buttons and editable, cloneable,
+         * drag-and-drop sortable categorized HTML templates.
          */
         let refreshOpenPaletteDialog = null;
 
@@ -1548,6 +1550,7 @@ await foundry.applications.api.DialogV2.wait({
 
             let editingSymbols = false;
             let editingSnippetState = null; // null | { mode: "new" | "edit", origCat, id }
+            let palDragState = null; // { type: "sym", id } | { type: "tplCat", cat } | { type: "tplItem", cat, id }
 
             const mainPos = dlg.position ?? {};
             const palLeft = typeof mainPos.left === "number"
@@ -1556,7 +1559,7 @@ await foundry.applications.api.DialogV2.wait({
             const palTop = typeof mainPos.top === "number" ? mainPos.top : undefined;
 
             const palContent = `
-<div id="ccs-pal-wrap" style="display:grid;grid-template-rows:auto auto 1fr;gap:8px;height:560px;overflow:hidden;">
+<div id="ccs-pal-wrap" style="display:grid;grid-template-rows:auto auto 1fr;gap:8px;height:570px;overflow:hidden;">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
     <span style="font-size:11px;opacity:0.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeAttr(CONFIG.labels.paletteHint)}</span>
     <button type="button" id="ccs-pal-reset" style="${S.topBtn}" title="Reset symbols &amp; templates to defaults">
@@ -1666,18 +1669,111 @@ await foundry.applications.api.DialogV2.wait({
                         btn.addEventListener("mousedown", (e) => e.preventDefault());
                     };
 
+                    const movePaletteSymbol = async (movedId, targetId, insertAfter = false) => {
+                        if (!movedId || !targetId || movedId === targetId) return;
+                        const srcIdx = paletteData.symbols.findIndex(s => s.id === movedId);
+                        if (srcIdx < 0) return;
+                        const [moved] = paletteData.symbols.splice(srcIdx, 1);
+                        let targetIdx = paletteData.symbols.findIndex(s => s.id === targetId);
+                        if (targetIdx < 0) {
+                            targetIdx = paletteData.symbols.length;
+                        } else if (insertAfter) {
+                            targetIdx++;
+                        }
+                        paletteData.symbols.splice(targetIdx, 0, moved);
+                        await persist(null);
+                        renderSymbols();
+                    };
+
+                    const movePaletteCategory = async (movedCat, targetCat, insertAfter = false) => {
+                        if (!movedCat || !targetCat || movedCat === targetCat) return;
+                        const entries = Object.entries(paletteData.snippets);
+                        const srcIdx = entries.findIndex(([c]) => c === movedCat);
+                        if (srcIdx < 0) return;
+                        const [movedPair] = entries.splice(srcIdx, 1);
+                        let targetIdx = entries.findIndex(([c]) => c === targetCat);
+                        if (targetIdx < 0) {
+                            targetIdx = entries.length;
+                        } else if (insertAfter) {
+                            targetIdx++;
+                        }
+                        entries.splice(targetIdx, 0, movedPair);
+                        paletteData.snippets = Object.fromEntries(entries);
+                        await persist(null);
+                        renderTemplates();
+                    };
+
+                    const movePaletteTemplate = async (srcCat, movedId, targetCat, refId = null, insertAfter = false) => {
+                        const srcArr = paletteData.snippets[srcCat];
+                        const targetArr = paletteData.snippets[targetCat];
+                        if (!srcArr || !targetArr || !movedId || movedId === refId) return;
+                        const srcIdx = srcArr.findIndex(t => t.id === movedId);
+                        if (srcIdx < 0) return;
+                        const [moved] = srcArr.splice(srcIdx, 1);
+
+                        let targetIdx = refId ? targetArr.findIndex(t => t.id === refId) : -1;
+                        if (targetIdx < 0) {
+                            targetIdx = targetArr.length;
+                        } else if (insertAfter) {
+                            targetIdx++;
+                        }
+                        targetArr.splice(targetIdx, 0, moved);
+
+                        if (!srcArr.length && srcCat !== targetCat) {
+                            delete paletteData.snippets[srcCat];
+                        }
+                        await persist(null);
+                        renderTemplates();
+                    };
+
                     const renderSymbols = () => {
                         symGrid.innerHTML = "";
                         for (const sym of paletteData.symbols) {
                             const btn = document.createElement("button");
                             btn.type = "button";
-                            btn.style.cssText = "flex:0 0 auto;width:auto;min-width:32px;height:28px;padding:0 7px;font-size:14px;line-height:1;display:inline-flex;align-items:center;justify-content:center;";
-                            btn.title = `${sym.label} (${sym.char})`;
+                            btn.draggable = true;
+                            btn.style.cssText = "flex:0 0 auto;width:auto;min-width:32px;height:28px;padding:0 7px;font-size:14px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;";
+                            btn.title = `${sym.label} (${sym.char}) — Click to insert, drag to reorder`;
                             btn.textContent = sym.char;
                             preventFocusSteal(btn);
                             btn.addEventListener("click", () => {
                                 insertIntoEditorAtCursor({ text: sym.char });
                             });
+
+                            btn.addEventListener("dragstart", (e) => {
+                                e.stopPropagation();
+                                palDragState = { type: "sym", id: sym.id };
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", sym.id);
+                            });
+                            btn.addEventListener("dragover", (e) => {
+                                if (palDragState?.type !== "sym" || palDragState.id === sym.id) return;
+                                e.preventDefault();
+                                const rect = btn.getBoundingClientRect();
+                                const isLeft = (e.clientX - rect.left) < rect.width / 2;
+                                btn.style.boxShadow = isLeft
+                                    ? "inset 3px 0 0 var(--color-border-highlight)"
+                                    : "inset -3px 0 0 var(--color-border-highlight)";
+                            });
+                            btn.addEventListener("dragleave", () => {
+                                btn.style.boxShadow = "";
+                            });
+                            btn.addEventListener("drop", async (e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                btn.style.boxShadow = "";
+                                if (palDragState?.type !== "sym") return;
+                                const rect = btn.getBoundingClientRect();
+                                const insertAfter = (e.clientX - rect.left) >= rect.width / 2;
+                                const movedId = palDragState.id;
+                                palDragState = null;
+                                await movePaletteSymbol(movedId, sym.id, insertAfter);
+                            });
+                            btn.addEventListener("dragend", () => {
+                                palDragState = null;
+                                btn.style.boxShadow = "";
+                            });
+
                             symGrid.appendChild(btn);
                         }
 
@@ -1752,6 +1848,7 @@ await foundry.applications.api.DialogV2.wait({
                     };
 
                     const renderTemplates = () => {
+                        const prevScroll = tplList.scrollTop;
                         tplList.innerHTML = "";
                         for (const [cat, items] of Object.entries(paletteData.snippets)) {
                             if (!items.length) continue;
@@ -1759,13 +1856,79 @@ await foundry.applications.api.DialogV2.wait({
                             group.style.cssText = S.group;
 
                             const hdr = document.createElement("div");
-                            hdr.style.cssText = S.hdr;
-                            hdr.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeAttr(cat)}</span><span style="opacity:0.6;margin-left:6px;">${items.length}</span>`;
+                            hdr.draggable = true;
+                            hdr.style.cssText = `${S.hdr}cursor:grab;gap:6px;`;
+                            hdr.title = "Drag to reorder category, or drop a template here to move it into this category";
+                            hdr.innerHTML = `
+                                <span style="display:flex;align-items:center;gap:5px;overflow:hidden;min-width:0;">
+                                    <i class="${escapeAttr(CONFIG.icons.dragGrip)}" style="opacity:0.55;flex:0 0 auto;"></i>
+                                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeAttr(cat)}</span>
+                                </span>
+                                <span style="opacity:0.6;margin-left:6px;flex:0 0 auto;">${items.length}</span>
+                            `;
+
+                            hdr.addEventListener("dragstart", (e) => {
+                                e.stopPropagation();
+                                palDragState = { type: "tplCat", cat };
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", cat);
+                            });
+                            hdr.addEventListener("dragover", (e) => {
+                                if (!palDragState) return;
+                                if (palDragState.type === "tplCat" && palDragState.cat !== cat) {
+                                    e.preventDefault();
+                                    const rect = group.getBoundingClientRect();
+                                    const isTop = (e.clientY - rect.top) < rect.height / 2;
+                                    group.style.borderTop = isTop ? "2px solid var(--color-border-highlight)" : "1px solid var(--color-border-light-tertiary)";
+                                    group.style.borderBottom = !isTop ? "2px solid var(--color-border-highlight)" : "1px solid var(--color-border-light-tertiary)";
+                                } else if (palDragState.type === "tplItem") {
+                                    e.preventDefault();
+                                    hdr.style.outline = "2px dashed var(--color-border-highlight)";
+                                }
+                            });
+                            hdr.addEventListener("dragleave", () => {
+                                hdr.style.outline = "";
+                                group.style.borderTop = "1px solid var(--color-border-light-tertiary)";
+                                group.style.borderBottom = "1px solid var(--color-border-light-tertiary)";
+                            });
+                            hdr.addEventListener("drop", async (e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                hdr.style.outline = "";
+                                group.style.borderTop = "1px solid var(--color-border-light-tertiary)";
+                                group.style.borderBottom = "1px solid var(--color-border-light-tertiary)";
+                                if (!palDragState) return;
+
+                                if (palDragState.type === "tplCat") {
+                                    const rect = group.getBoundingClientRect();
+                                    const insertAfter = (e.clientY - rect.top) >= rect.height / 2;
+                                    const movedCat = palDragState.cat;
+                                    palDragState = null;
+                                    await movePaletteCategory(movedCat, cat, insertAfter);
+                                } else if (palDragState.type === "tplItem") {
+                                    const { cat: srcCat, id: movedId } = palDragState;
+                                    palDragState = null;
+                                    await movePaletteTemplate(srcCat, movedId, cat, null, false);
+                                }
+                            });
+                            hdr.addEventListener("dragend", () => {
+                                palDragState = null;
+                                hdr.style.outline = "";
+                                group.style.borderTop = "1px solid var(--color-border-light-tertiary)";
+                                group.style.borderBottom = "1px solid var(--color-border-light-tertiary)";
+                            });
+
                             group.appendChild(hdr);
 
                             for (const tpl of items) {
                                 const row = document.createElement("div");
+                                row.draggable = true;
                                 row.style.cssText = "display:flex;align-items:center;gap:4px;padding:4px 6px;border-top:1px solid rgba(255,255,255,0.06);";
+
+                                const grip = document.createElement("i");
+                                grip.className = CONFIG.icons.dragGrip;
+                                grip.style.cssText = `${S.grip}padding:0 2px;`;
+                                grip.title = "Drag to reorder or move to another category";
 
                                 const insertBtn = document.createElement("button");
                                 insertBtn.type = "button";
@@ -1793,10 +1956,30 @@ await foundry.applications.api.DialogV2.wait({
                                     });
                                 });
 
+                                const cloneBtn = document.createElement("button");
+                                cloneBtn.type = "button";
+                                cloneBtn.style.cssText = S.topBtn;
+                                cloneBtn.title = "Clone template";
+                                cloneBtn.innerHTML = `<i class="fa-regular fa-copy"></i>`;
+                                cloneBtn.addEventListener("click", async () => {
+                                    const arr = paletteData.snippets[cat];
+                                    if (!arr) return;
+                                    const idx = arr.findIndex(x => x.id === tpl.id);
+                                    const clonedTitle = `${tpl.title} (Copy)`;
+                                    const clonedTpl = {
+                                        id: generateId(),
+                                        title: clonedTitle,
+                                        html: tpl.html
+                                    };
+                                    arr.splice(idx >= 0 ? idx + 1 : arr.length, 0, clonedTpl);
+                                    await persist(fmt(CONFIG.notifications.paletteCloned, { title: clonedTitle }));
+                                    renderTemplates();
+                                });
+
                                 const delTplBtn = document.createElement("button");
                                 delTplBtn.type = "button";
                                 delTplBtn.style.cssText = S.topBtn;
-                                delTplBtn.title = "Delete template";
+                                delTplBtn.title = "Delete template (Shift+Click to skip confirmation)";
                                 delTplBtn.innerHTML = `<i class="${escapeAttr(CONFIG.icons.miniDelete)}"></i>`;
                                 delTplBtn.addEventListener("click", async (e) => {
                                     if (!e.shiftKey) {
@@ -1818,14 +2001,53 @@ await foundry.applications.api.DialogV2.wait({
                                     renderTemplates();
                                 });
 
+                                row.addEventListener("dragstart", (e) => {
+                                    e.stopPropagation();
+                                    palDragState = { type: "tplItem", cat, id: tpl.id };
+                                    e.dataTransfer.effectAllowed = "move";
+                                    e.dataTransfer.setData("text/plain", tpl.id);
+                                });
+                                row.addEventListener("dragover", (e) => {
+                                    if (palDragState?.type !== "tplItem" || palDragState.id === tpl.id) return;
+                                    e.preventDefault();
+                                    const rect = row.getBoundingClientRect();
+                                    const isTop = (e.clientY - rect.top) < rect.height / 2;
+                                    row.style.borderTop = isTop ? "2px solid var(--color-border-highlight)" : "1px solid rgba(255,255,255,0.06)";
+                                    row.style.borderBottom = !isTop ? "2px solid var(--color-border-highlight)" : "";
+                                });
+                                row.addEventListener("dragleave", () => {
+                                    row.style.borderTop = "1px solid rgba(255,255,255,0.06)";
+                                    row.style.borderBottom = "";
+                                });
+                                row.addEventListener("drop", async (e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    row.style.borderTop = "1px solid rgba(255,255,255,0.06)";
+                                    row.style.borderBottom = "";
+                                    if (palDragState?.type !== "tplItem") return;
+                                    const rect = row.getBoundingClientRect();
+                                    const insertAfter = (e.clientY - rect.top) >= rect.height / 2;
+                                    const { cat: srcCat, id: movedId } = palDragState;
+                                    palDragState = null;
+                                    await movePaletteTemplate(srcCat, movedId, cat, tpl.id, insertAfter);
+                                });
+                                row.addEventListener("dragend", () => {
+                                    palDragState = null;
+                                    row.style.borderTop = "1px solid rgba(255,255,255,0.06)";
+                                    row.style.borderBottom = "";
+                                });
+
+                                row.appendChild(grip);
                                 row.appendChild(insertBtn);
                                 row.appendChild(editBtn);
+                                row.appendChild(cloneBtn);
                                 row.appendChild(delTplBtn);
                                 group.appendChild(row);
                             }
 
                             tplList.appendChild(group);
                         }
+                        tplList.scrollTop = prevScroll;
                     };
 
                     symToggleBtn.addEventListener("click", () => {
