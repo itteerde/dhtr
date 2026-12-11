@@ -1,19 +1,20 @@
 /**
- * Character Voice, Notes & Snippets (Foundry VTT v14)
- * Configurable per-user macro for character dialogue, quests, tasks, and session notes.
- * Supports hidden IDs, status tracking, parent/child dependencies (1 level up/down via drag & drop),
- * compact ChatMessage status & dependency rendering, timestamps, sorting, and smart JSON import/export.
+- Character Voice, Notes & Snippets (Foundry VTT v14)
+- Configurable per-user macro for character dialogue, quests, tasks, and session notes.
+- Supports hidden IDs, status tracking, parent/child dependencies (1 level up/down via drag & drop),
+- compact ChatMessage status & dependency rendering, timestamps, sorting, and smart JSON import/export.
  *
- * PATCHED (safety/correctness):
- *  - Atomic flag writes via forced replacement ("==key"), single-slot backup before destructive operations
- *  - Selection is tracked by entry ID (no stale index after drag & drop / delete / merge)
- *  - Merge import no longer uses stale indices
- *  - New-category input visible when library is empty
- *  - Inert HTML parsing (DOMParser), cached plain text, debounced search, pure buildIndex()
- *  - Singleton dialog guard (two windows can no longer clobber each other)
- *  - Category-name sanitising (dots, "-=", "==", "__proto__"), canvas guard, Firefox drag fix
- * 
- * suggested icon: icons/sundries/books/book-open-brown.webp
+- PATCHED (safety/correctness):
+-  - Atomic flag writes via forced replacement ("==key"), single-slot backup before destructive operations
+-  - Selection is tracked by entry ID (no stale index after drag & drop / delete / merge)
+-  - Merge import no longer uses stale indices
+-  - New-category input visible when library is empty
+-  - Inert HTML parsing (DOMParser), cached plain text, debounced search, pure buildIndex()
+-  - Singleton dialog guard (two windows can no longer clobber each other)
+-  - Category-name sanitising (dots, "-=", "==", "__proto__"), canvas guard, Firefox drag fix
+-  - Popout Insert Palette DialogV2 (unicode symbols & editable categorized snippets stored in __palette)
+- 
+- suggested icon: icons/sundries/books/book-open-brown.webp
  */
 
 // Singleton guard: a second window would hold a separate in-memory copy and overwrite the first.
@@ -22,6 +23,8 @@ if (existingDlg?.rendered) {
     existingDlg.bringToFront?.();
     return;
 }
+
+const PALETTE_FLAG_SECTION = "__palette";
 
 const CONFIG = {
     storage: {
@@ -40,6 +43,12 @@ const CONFIG = {
         icon: "fa-solid fa-book-open-reader",
         width: 1020,
         height: 780
+    },
+    paletteWindow: {
+        title: "Insert Symbols & Snippets",
+        icon: "fa-solid fa-icons",
+        width: 410,
+        height: 680
     },
     statuses: {
         none: { label: "None", color: "#888888", bg: "rgba(136,136,136,0.18)" },
@@ -91,9 +100,21 @@ const CONFIG = {
         importDialogTitle: "Import Snippets & Notes",
         importDialogBody: "<p>Found <strong>{count}</strong> item(s) across <strong>{categories}</strong> categories.</p><p><strong>Merge</strong> adds new items and updates matching IDs only if the imported version has a newer modified date.</p>",
         replaceConfirmTitle: "Overwrite Entire Library?",
-        replaceConfirmBody: "<p>This will permanently delete all <strong>{existing}</strong> existing item(s) and replace them with the <strong>{incoming}</strong> imported item(s).</p><p style=\"opacity:0.7;font-size:12px;\">A one-slot backup of your current library is kept.</p><p>Are you sure you want to continue?</p>"
+        replaceConfirmBody: "<p>This will permanently delete all <strong>{existing}</strong> existing item(s) and replace them with the <strong>{incoming}</strong> imported item(s).</p><p style=\"opacity:0.7;font-size:12px;\">A one-slot backup of your current library is kept.</p><p>Are you sure you want to continue?</p>",
+        paletteSymbolsHeading: "Unicode & Quick Symbols",
+        paletteSnippetsHeading: "Template Snippets",
+        paletteHint: "Click any symbol or template to insert at the editor cursor.",
+        paletteSymbolCharPlaceholder: "Char (e.g. ☐)",
+        paletteSymbolLabelPlaceholder: "Tooltip / label",
+        paletteSnippetTitlePlaceholder: "Template button label...",
+        paletteSnippetHtmlPlaceholder: "HTML template to insert at cursor...",
+        paletteDeleteSnippetTitle: "Delete Template Snippet?",
+        paletteDeleteSnippetBody: "<p>Delete template snippet <strong>{title}</strong>?</p>",
+        paletteResetTitle: "Reset Symbols & Templates?",
+        paletteResetBody: "<p>Restore the default unicode buttons and template snippets?</p>"
     },
     buttons: {
+        palette: { label: "Insert", title: "Open popout symbols & template snippets palette", icon: "fa-solid fa-icons" },
         talk: { label: "Speak", icon: "fa-solid fa-comment-dots" },
         update: { label: "Update", icon: "fa-solid fa-pen-to-square" },
         add: { label: "Save New", icon: "fa-solid fa-plus" },
@@ -136,7 +157,87 @@ const CONFIG = {
         importInvalid: "Invalid JSON file: no valid categories or entries found.",
         importReadError: "Could not read or parse the selected JSON file.",
         importTooLarge: "Import file is too large.",
-        saveFailed: "Could not save your library. Your changes are still in this window — export a copy to be safe."
+        saveFailed: "Could not save your library. Your changes are still in this window — export a copy to be safe.",
+        paletteEditorUnavailable: "Main editor is not open.",
+        paletteSaved: "Insert palette saved.",
+        paletteRestored: "Default symbols & template snippets restored.",
+        paletteMissingSymbol: "Enter a character or text to insert.",
+        paletteMissingSnippet: "Template content cannot be empty."
+    },
+    defaultPalette: {
+        symbols: [
+            { id: "sym_unchecked", char: "☐", label: "Unchecked Box (Open Task)" },
+            { id: "sym_checked", char: "☑", label: "Checked Box (Completed)" },
+            { id: "sym_crossed", char: "☒", label: "Crossed Box (Failed / Cancelled)" },
+            { id: "sym_bullet", char: "•", label: "Bullet Dot" },
+            { id: "sym_arrow", char: "→", label: "Arrow" },
+            { id: "sym_emdash", char: "—", label: "Em Dash" },
+            { id: "sym_star_full", char: "★", label: "Filled Star (Important)" },
+            { id: "sym_star_empty", char: "☆", label: "Empty Star" },
+            { id: "sym_warn", char: "⚠", label: "Warning Sign" },
+            { id: "sym_spark", char: "✦", label: "Four-Point Star / Clue" },
+            { id: "sym_dagger", char: "†", label: "Dagger / Footnote" },
+            { id: "sym_section", char: "§", label: "Section / Law" },
+            { id: "sym_diamond", char: "♦", label: "Diamond" },
+            { id: "sym_spade", char: "♠", label: "Spade" },
+            { id: "sym_club", char: "♣", label: "Club" },
+            { id: "sym_heart", char: "♥", label: "Heart" }
+        ],
+        snippets: {
+            "NPCs & Characters": [
+                {
+                    id: "tpl_npc_dossier",
+                    title: "NPC Dossier Card",
+                    html: `<div style="border: 1px solid rgba(140,140,160,0.45); background: rgba(140,140,160,0.08); padding: 8px; border-radius: 4px;"><p style="margin: 0 0 4px 0;"><strong>NPC Name</strong> — <em>Role / Faction (Attitude)</em></p><p style="margin: 0 0 4px 0;"><strong>Appearance &amp; Mannerism:</strong> Describe distinguishing traits...</p><p style="margin: 0;"><strong>Motivation / Secret:</strong> What they want or hide...</p></div>`
+                },
+                {
+                    id: "tpl_npc_quick",
+                    title: "NPC Quick Line",
+                    html: `<p><strong>Name</strong> <em>(Role, Location)</em> — Key detail, allegiance, or debt owed.</p>`
+                }
+            ],
+            "Quests & Tasks": [
+                {
+                    id: "tpl_quest_block",
+                    title: "Quest Header & Objectives",
+                    html: `<p><strong>Patron:</strong> Name <em>(Location)</em><br><strong>Reward:</strong> Gold / Favor / Item</p><ul><li>☐ First objective</li><li>☐ Second objective</li><li>☑ Completed lead</li></ul>`
+                },
+                {
+                    id: "tpl_checklist_row",
+                    title: "Task Checklist",
+                    html: `<ul><li>☐ Task item one</li><li>☐ Task item two</li></ul>`
+                }
+            ],
+            "Locations & Clues": [
+                {
+                    id: "tpl_location_card",
+                    title: "Location Header & Clue",
+                    html: `<p><strong>District / Region:</strong> Name • <strong>Status / Threat:</strong> Calm / Guarded</p><blockquote style="border-left: 3px solid #6b8cae; padding-left: 8px; margin: 4px 0;"><em>“Notable detail, rumor, or environmental clue...”</em></blockquote>`
+                },
+                {
+                    id: "tpl_rumor_quote",
+                    title: "Rumor / Hook Callout",
+                    html: `<blockquote style="border-left: 3px solid #c99a2e; padding-left: 8px; margin: 4px 0;"><p style="margin: 0 0 4px 0;"><strong>Rumor / Hook</strong></p><p style="margin: 0;">Write rumor or lead details here...</p></blockquote>`
+                }
+            ],
+            "Handouts & Tables": [
+                {
+                    id: "tpl_parchment_note",
+                    title: "Weathered Parchment Note",
+                    html: `<div style="border: 1px dashed #8a7356; padding: 8px; background: rgba(180, 155, 115, 0.12); font-family: Georgia, serif;"><p style="margin: 0 0 4px 0; text-transform: uppercase; letter-spacing: 1px; font-size: 11px;"><strong>Recovered Note</strong></p><p style="margin: 0;"><em>“Inscribed message or letter text...”</em></p></div>`
+                },
+                {
+                    id: "tpl_two_col_table",
+                    title: "2-Column Ledger / Terms Table",
+                    html: `<table style="width: 100%; border-collapse: collapse; font-size: 12px;"><thead><tr><th style="text-align: left; border-bottom: 1px solid currentColor; padding: 2px 4px;">Item / Term</th><th style="text-align: left; border-bottom: 1px solid currentColor; padding: 2px 4px;">Details / Holder</th></tr></thead><tbody><tr><td style="padding: 2px 4px;"><strong>Entry 1</strong></td><td style="padding: 2px 4px;">Notes...</td></tr><tr><td style="padding: 2px 4px;"><strong>Entry 2</strong></td><td style="padding: 2px 4px;">Notes...</td></tr></tbody></table>`
+                },
+                {
+                    id: "tpl_scene_cue",
+                    title: "Centered Scene Cue",
+                    html: `<div style="text-align: center; padding: 6px 0;"><hr><p style="margin: 4px 0; font-variant: small-caps; letter-spacing: 1.5px;"><strong>— Scene Transition or Dramatic Cue —</strong></p><hr></div>`
+                }
+            ]
+        }
     },
     defaults: {
         "Quests": [
@@ -283,12 +384,13 @@ const generateId = () =>
         : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
 /**
- * Category names are object keys inside a Foundry flag. Dots would be expanded into nested objects,
- * leading "-=" / "==" are Foundry delete/replace operators, and "__proto__" breaks plain objects.
+- Category names are object keys inside a Foundry flag. Dots would be expanded into nested objects,
+- leading "-=" / "==" are Foundry delete/replace operators, and "__proto__" breaks plain objects.
  */
 const sanitizeCategoryName = (name) => {
     let s = String(name ?? "").trim().replace(/\./g, "·").replace(/^(?:-=|==)+/, "").trim();
     if (s === "__proto__") s = "_proto_";
+    if (s === PALETTE_FLAG_SECTION) s = "_palette_";
     return s;
 };
 
@@ -354,7 +456,61 @@ const toHtml = val => {
 };
 
 /**
- * Normalizes entries into { id, title, status, content, created, modified, parents }.
+- Normalizes the popout palette section { symbols: [...], snippets: { cat: [...] } }.
+ */
+const normalizePalette = (rawPal) => {
+    if (!rawPal || typeof rawPal !== "object" || Array.isArray(rawPal)) {
+        return foundry.utils.deepClone(CONFIG.defaultPalette);
+    }
+
+    const symbols = Array.isArray(rawPal.symbols)
+        ? rawPal.symbols
+            .map(s => {
+                if (typeof s === "string" && s.trim()) {
+                    return { id: generateId(), char: s.trim(), label: s.trim() };
+                }
+                if (!s || typeof s !== "object") return null;
+                const char = String(s.char ?? "").trim();
+                if (!char) return null;
+                return {
+                    id: typeof s.id === "string" && s.id.trim() ? s.id.trim() : generateId(),
+                    char,
+                    label: String(s.label ?? "").trim() || char
+                };
+            })
+            .filter(Boolean)
+        : foundry.utils.deepClone(CONFIG.defaultPalette.symbols);
+
+    const snippetsMap = {};
+    if (rawPal.snippets && typeof rawPal.snippets === "object" && !Array.isArray(rawPal.snippets)) {
+        for (const [cat, items] of Object.entries(rawPal.snippets)) {
+            const cleanCat = sanitizeCategoryName(cat);
+            if (!cleanCat || !Array.isArray(items)) continue;
+            const normItems = items
+                .map(item => {
+                    if (!item || typeof item !== "object") return null;
+                    const html = String(item.html ?? item.content ?? "");
+                    if (!hasPayload(html)) return null;
+                    const title = String(item.title ?? "").trim() || deriveTitle(html);
+                    return {
+                        id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : generateId(),
+                        title,
+                        html
+                    };
+                })
+                .filter(Boolean);
+            if (normItems.length) (snippetsMap[cleanCat] ??= []).push(...normItems);
+        }
+    } else {
+        Object.assign(snippetsMap, foundry.utils.deepClone(CONFIG.defaultPalette.snippets));
+    }
+
+    return { symbols, snippets: snippetsMap };
+};
+
+/**
+- Normalizes entries into { id, title, status, content, created, modified, parents }
+- and extracts optional __palette section if present.
  */
 const normalizeData = raw => {
     const source = raw?.snippets && typeof raw.snippets === "object" && !Array.isArray(raw.snippets)
@@ -365,11 +521,17 @@ const normalizeData = raw => {
     const nowIso = new Date().toISOString();
     const seenIds = new Set();
 
+    const rawPaletteCandidate = source?.[PALETTE_FLAG_SECTION] ?? raw?.[PALETTE_FLAG_SECTION] ?? null;
+    const hasExplicitPalette = Boolean(rawPaletteCandidate && typeof rawPaletteCandidate === "object");
+    const palette = normalizePalette(rawPaletteCandidate);
+    if (!hasExplicitPalette) migrated = true;
+
     if (!source || typeof source !== "object" || Array.isArray(source)) {
-        return { data: out, migrated };
+        return { data: out, palette, migrated };
     }
 
     for (const [cat, items] of Object.entries(source)) {
+        if (cat === PALETTE_FLAG_SECTION) continue;
         const cleanCat = sanitizeCategoryName(cat);
         if (!cleanCat || !Array.isArray(items)) continue;
         if (cleanCat !== cat) migrated = true;
@@ -419,29 +581,40 @@ const normalizeData = raw => {
         if (normalizedItems.length) (out[cleanCat] ??= []).push(...normalizedItems);
     }
 
-    return { data: out, migrated };
+    return { data: out, palette, migrated };
 };
 
 const countEntries = (obj) =>
-    Object.values(obj ?? {}).reduce((sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0), 0);
+    Object.entries(obj ?? {}).reduce(
+        (sum, [k, arr]) => (k === PALETTE_FLAG_SECTION ? sum : sum + (Array.isArray(arr) ? arr.length : 0)),
+        0
+    );
 
 /**
- * Atomic replace of a flag: "==key" forces a full replacement (no merge, no leftovers from deleted
- * categories) in a single update, so there is no window in which the library is unset.
+- Atomic replace of a flag: "==key" forces a full replacement (no merge, no leftovers from deleted
+- categories) in a single update, so there is no window in which the library is unset.
  */
 const writeFlag = (key, value) =>
     game.user.update({ flags: { [FLAG_SCOPE]: { [`==${key}`]: value } } });
 
+const buildFlagPayload = (snippetsObj, paletteObj) => ({
+    ...snippetsObj,
+    [PALETTE_FLAG_SECTION]: paletteObj
+});
+
 // Load per-player library; seed/migrate if needed
 let rawSaved = foundry.utils.deepClone(game.user.getFlag(FLAG_SCOPE, FLAG_KEY));
+let paletteData;
 if (!rawSaved) {
     const legacyMacroData = legacyMacroFlagKey ? macroDoc?.getFlag(FLAG_SCOPE, legacyMacroFlagKey) : null;
     rawSaved = foundry.utils.deepClone(legacyMacroData ?? CONFIG.defaults);
-    const { data } = normalizeData(rawSaved);
-    await writeFlag(FLAG_KEY, data);
+    const { data, palette } = normalizeData(rawSaved);
+    paletteData = palette;
+    await writeFlag(FLAG_KEY, buildFlagPayload(data, paletteData));
     rawSaved = data;
 } else {
-    const { data, migrated } = normalizeData(rawSaved);
+    const { data, palette, migrated } = normalizeData(rawSaved);
+    paletteData = palette;
     if (migrated) {
         // Keep the untouched original once before rewriting it in migrated form.
         try {
@@ -449,14 +622,14 @@ if (!rawSaved) {
         } catch (err) {
             console.warn("Character Snippets | Could not write migration backup", err);
         }
-        await writeFlag(FLAG_KEY, data);
+        await writeFlag(FLAG_KEY, buildFlagPayload(data, paletteData));
     }
     rawSaved = data;
 }
 let snippets = rawSaved;
 
 /**
- * Graph helper utilities. buildIndex() is pure (no mutation); pruneParents() cleans dangling links.
+- Graph helper utilities. buildIndex() is pure (no mutation); pruneParents() cleans dangling links.
  */
 const buildIndex = () => {
     const byId = new Map();         // id -> { cat, idx, entry }
@@ -507,7 +680,7 @@ const isAncestorOf = (candidateAncestorId, nodeId, byId) => {
 };
 
 /**
- * Builds the ChatMessage HTML, including a status header and compact dependency footer when applicable.
+- Builds the ChatMessage HTML, including a status header and compact dependency footer when applicable.
  */
 const buildChatHtml = ({ bodyHtml, title, statusKey, entryId }) => {
     const normStatus = normalizeStatus(statusKey);
@@ -654,6 +827,9 @@ const content = `
         <span style="opacity:0.65;font-size:11px;margin-left:6px;">${escapeAttr(savedToBadge)}</span>
       </div>
       <div style="display:flex;gap:4px;flex:0 0 auto;">
+        <button type="button" id="ccs-palette-btn" style="${S.topBtn}" title="${escapeAttr(CONFIG.buttons.palette.title)}">
+          <i class="${escapeAttr(CONFIG.buttons.palette.icon)}"></i> ${escapeAttr(CONFIG.buttons.palette.label)}
+        </button>
         <button type="button" id="ccs-import-btn" style="${S.topBtn}" title="${escapeAttr(CONFIG.buttons.import.title)}">
           <i class="${escapeAttr(CONFIG.buttons.import.icon)}"></i> ${escapeAttr(CONFIG.buttons.import.label)}
         </button>
@@ -707,6 +883,8 @@ const content = `
 </div>`;
 
 let resizeObserver = null;
+let paletteResizeObserver = null;
+let selectionChangeHandler = null;
 let controlTokenHookId = null;
 let searchTimer = null;
 
@@ -760,6 +938,7 @@ await foundry.applications.api.DialogV2.wait({
         const childrenZone = el.querySelector("#ccs-children-zone");
         const childrenChips = el.querySelector("#ccs-children-chips");
         const editorBox = el.querySelector("#ccs-editor-box");
+        const paletteBtn = el.querySelector("#ccs-palette-btn");
         const talkBtn = el.querySelector("#ccs-talk-btn");
         const updateBtn = el.querySelector("#ccs-update-btn");
         const addBtn = el.querySelector("#ccs-add-btn");
@@ -768,6 +947,34 @@ await foundry.applications.api.DialogV2.wait({
         const exportBtn = el.querySelector("#ccs-export-btn");
         const resetBtn = el.querySelector("#ccs-reset-btn");
 
+        // Track the last cursor Range inside ProseMirror so clicking buttons in the popout palette
+        // inserts at the exact cursor position even after the popout window steals focus.
+        let savedEditorRange = null;
+
+        const getProseMirrorSurface = () => {
+            const pm = editorBox.querySelector("#ccs-editor");
+            if (!pm) return null;
+            return pm.querySelector(".ProseMirror[contenteditable='true']")
+                ?? pm.shadowRoot?.querySelector(".ProseMirror[contenteditable='true']")
+                ?? pm.querySelector("[contenteditable='true']");
+        };
+
+        const captureEditorSelection = () => {
+            const surface = getProseMirrorSurface();
+            if (!surface) return;
+            const sel = document.getSelection();
+            if (sel && sel.rangeCount > 0) {
+                const range = sel.getRangeAt(0);
+                if (surface.contains(range.commonAncestorContainer)) {
+                    savedEditorRange = range.cloneRange();
+                }
+            }
+        };
+
+        if (selectionChangeHandler) document.removeEventListener("selectionchange", selectionChangeHandler);
+        selectionChangeHandler = captureEditorSelection;
+        document.addEventListener("selectionchange", selectionChangeHandler);
+
         const setMetadataDisplay = (entry) => {
             createdValEl.textContent = formatDisplayDate(entry?.created);
             modifiedValEl.textContent = formatDisplayDate(entry?.modified);
@@ -775,6 +982,7 @@ await foundry.applications.api.DialogV2.wait({
 
         const setEditorHtml = (rawHtml) => {
             const html = toHtml(rawHtml);
+            savedEditorRange = null;
             editorBox.innerHTML = "";
             const pm = document.createElement("prose-mirror");
             pm.id = "ccs-editor";
@@ -784,12 +992,88 @@ await foundry.applications.api.DialogV2.wait({
             pm.setAttribute("value", html);
             pm.value = html;
             pm.style.cssText = "flex:1;width:100%;min-height:130px;display:flex;flex-direction:column;white-space:pre-wrap;word-break:break-word;";
+            pm.addEventListener("keyup", captureEditorSelection);
+            pm.addEventListener("mouseup", captureEditorSelection);
+            pm.addEventListener("focusout", captureEditorSelection);
             editorBox.appendChild(pm);
         };
 
         const getEditorHtml = () => {
             const pm = editorBox.querySelector("#ccs-editor");
             return pm?.value?.trim() ?? "";
+        };
+
+        /**
+         * Inserts either plain text (unicode symbol) or rich HTML (template snippet) at the
+         * last recorded cursor position inside the main ProseMirror editor.
+         */
+        const insertIntoEditorAtCursor = ({ text = "", html = "" }) => {
+            const pm = editorBox.querySelector("#ccs-editor");
+            if (!pm) {
+                ui.notifications.warn(CONFIG.notifications.paletteEditorUnavailable);
+                return false;
+            }
+
+            const surface = getProseMirrorSurface();
+            if (!surface) {
+                const current = getEditorHtml();
+                const addition = html || escapeAttr(text);
+                pm.value = `${current}${addition}`;
+                pm.dispatchEvent(new Event("change", { bubbles: true }));
+                return true;
+            }
+
+            surface.focus({ preventScroll: true });
+            const sel = document.getSelection();
+            sel.removeAllRanges();
+
+            if (savedEditorRange && surface.contains(savedEditorRange.commonAncestorContainer)) {
+                sel.addRange(savedEditorRange);
+            } else {
+                const fallbackRange = document.createRange();
+                fallbackRange.selectNodeContents(surface);
+                fallbackRange.collapse(false);
+                sel.addRange(fallbackRange);
+            }
+
+            if (text) {
+                if (!document.execCommand("insertText", false, text)) {
+                    const r = sel.getRangeAt(0);
+                    r.deleteContents();
+                    const tn = document.createTextNode(text);
+                    r.insertNode(tn);
+                    r.setStartAfter(tn);
+                    r.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(r);
+                    surface.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+                }
+            } else if (html) {
+                // Dispatch a synthetic paste event so ProseMirror's own DOMParser schema parses tables,
+                // blockquotes, lists, and inline styles cleanly into its document model & undo stack.
+                let handled = false;
+                try {
+                    const dt = new DataTransfer();
+                    dt.setData("text/html", html);
+                    dt.setData("text/plain", stripHtml(html));
+                    const pasteEv = new ClipboardEvent("paste", {
+                        clipboardData: dt,
+                        bubbles: true,
+                        cancelable: true
+                    });
+                    surface.dispatchEvent(pasteEv);
+                    handled = pasteEv.defaultPrevented;
+                } catch {
+                    handled = false;
+                }
+
+                if (!handled) {
+                    document.execCommand("insertHTML", false, html);
+                }
+            }
+
+            captureEditorSelection();
+            return true;
         };
 
         const clearEditorState = () => {
@@ -802,16 +1086,16 @@ await foundry.applications.api.DialogV2.wait({
         };
 
         /**
-         * Saves the whole library in ONE atomic update. Returns false (and warns) on failure so callers
-         * keep the in-memory state and the user can still export it.
+- Saves the whole library (plus __palette) in ONE atomic update. Returns false (and warns) on failure
+- so callers keep the in-memory state and the user can still export it.
          */
         const persist = async (msg) => {
             pruneParents();
             for (const [k, v] of Object.entries(snippets)) {
-                if (!v.length) delete snippets[k];
+                if (k === PALETTE_FLAG_SECTION || !v.length) delete snippets[k];
             }
             try {
-                await writeFlag(FLAG_KEY, snippets);
+                await writeFlag(FLAG_KEY, buildFlagPayload(snippets, paletteData));
             } catch (err) {
                 console.error("Character Snippets | save failed", err);
                 ui.notifications.error(CONFIG.notifications.saveFailed);
@@ -827,7 +1111,7 @@ await foundry.applications.api.DialogV2.wait({
                 await writeFlag(BACKUP_KEY, {
                     savedAt: new Date().toISOString(),
                     reason,
-                    data: foundry.utils.deepClone(snippets)
+                    data: foundry.utils.deepClone(buildFlagPayload(snippets, paletteData))
                 });
             } catch (err) {
                 console.warn("Character Snippets | Could not write backup", err);
@@ -1250,6 +1534,406 @@ await foundry.applications.api.DialogV2.wait({
             return catSel.value;
         };
 
+        /**
+         * Popout DialogV2 for Unicode / quick symbol buttons and editable categorized HTML templates.
+         */
+        let refreshOpenPaletteDialog = null;
+
+        const openInsertPaletteDialog = () => {
+            const existingPal = globalThis.__ccsInsertDialog;
+            if (existingPal?.rendered) {
+                existingPal.bringToFront?.();
+                return;
+            }
+
+            let editingSymbols = false;
+            let editingSnippetState = null; // null | { mode: "new" | "edit", origCat, id }
+
+            const mainPos = dlg.position ?? {};
+            const palLeft = typeof mainPos.left === "number"
+                ? Math.min(Math.max(12, mainPos.left + (mainPos.width ?? CONFIG.window.width) + 10), Math.max(12, window.innerWidth - CONFIG.paletteWindow.width - 12))
+                : undefined;
+            const palTop = typeof mainPos.top === "number" ? mainPos.top : undefined;
+
+            const palContent = `
+<div id="ccs-pal-wrap" style="display:grid;grid-template-rows:auto auto 1fr;gap:8px;height:560px;overflow:hidden;">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+    <span style="font-size:11px;opacity:0.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeAttr(CONFIG.labels.paletteHint)}</span>
+    <button type="button" id="ccs-pal-reset" style="${S.topBtn}" title="Reset symbols &amp; templates to defaults">
+      <i class="${escapeAttr(CONFIG.buttons.reset.icon)}"></i> ${escapeAttr(CONFIG.buttons.reset.label)}
+    </button>
+  </div>
+
+  <div style="border:1px solid var(--color-border-light-tertiary);border-radius:4px;padding:6px;background:rgba(0,0,0,0.14);display:flex;flex-direction:column;gap:6px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+      <strong style="font-size:12px;">${escapeAttr(CONFIG.labels.paletteSymbolsHeading)}</strong>
+      <button type="button" id="ccs-pal-sym-toggle" style="${S.topBtn}">
+        <i class="fa-solid fa-pen"></i> Edit Symbols
+      </button>
+    </div>
+    <div id="ccs-pal-sym-grid" style="display:flex;flex-wrap:wrap;gap:4px;"></div>
+    <div id="ccs-pal-sym-editor" style="display:none;flex-direction:column;gap:5px;border-top:1px solid rgba(255,255,255,0.1);padding-top:6px;">
+      <div id="ccs-pal-sym-edit-list" style="display:flex;flex-direction:column;gap:4px;max-height:135px;overflow-y:auto;padding-right:2px;"></div>
+      <div style="display:flex;gap:4px;align-items:center;">
+        <input type="text" id="ccs-pal-sym-new-char" placeholder="${escapeAttr(CONFIG.labels.paletteSymbolCharPlaceholder)}" style="width:92px;flex:0 0 auto;font-size:12px;" />
+        <input type="text" id="ccs-pal-sym-new-label" placeholder="${escapeAttr(CONFIG.labels.paletteSymbolLabelPlaceholder)}" style="flex:1;min-width:0;font-size:12px;" />
+        <button type="button" id="ccs-pal-sym-add" style="${S.topBtn}"><i class="fa-solid fa-plus"></i> Add</button>
+      </div>
+    </div>
+  </div>
+
+  <div style="border:1px solid var(--color-border-light-tertiary);border-radius:4px;padding:6px;background:rgba(0,0,0,0.14);display:grid;grid-template-rows:auto auto 1fr;gap:6px;min-height:0;overflow:hidden;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+      <strong style="font-size:12px;">${escapeAttr(CONFIG.labels.paletteSnippetsHeading)}</strong>
+      <button type="button" id="ccs-pal-tpl-new-btn" style="${S.topBtn}">
+        <i class="fa-solid fa-plus"></i> New Template
+      </button>
+    </div>
+
+    <div id="ccs-pal-tpl-form" style="display:none;flex-direction:column;gap:5px;padding:6px;border:1px solid var(--color-border-highlight);border-radius:4px;background:rgba(0,0,0,0.24);">
+      <div style="display:flex;gap:4px;align-items:center;">
+        <select id="ccs-pal-tpl-cat" style="flex:1;min-width:0;font-size:11px;"></select>
+        <input type="text" id="ccs-pal-tpl-cat-new" placeholder="${escapeAttr(CONFIG.labels.newCategoryPlaceholder)}" style="flex:1;min-width:0;font-size:11px;display:none;" />
+      </div>
+      <input type="text" id="ccs-pal-tpl-title" placeholder="${escapeAttr(CONFIG.labels.paletteSnippetTitlePlaceholder)}" style="font-size:12px;" />
+      <textarea id="ccs-pal-tpl-html" rows="4" placeholder="${escapeAttr(CONFIG.labels.paletteSnippetHtmlPlaceholder)}" style="font-family:monospace;font-size:11px;resize:vertical;min-height:68px;"></textarea>
+      <div style="display:flex;justify-content:flex-end;gap:4px;">
+        <button type="button" id="ccs-pal-tpl-cancel" style="${S.topBtn}">Cancel</button>
+        <button type="button" id="ccs-pal-tpl-save" style="${S.topBtn}font-weight:bold;"><i class="fa-solid fa-check"></i> Save Template</button>
+      </div>
+    </div>
+
+    <div id="ccs-pal-tpl-list" style="overflow-y:auto;display:flex;flex-direction:column;gap:6px;min-height:0;padding-right:2px;"></div>
+  </div>
+</div>`;
+
+            foundry.applications.api.DialogV2.wait({
+                window: {
+                    title: CONFIG.paletteWindow.title,
+                    icon: CONFIG.paletteWindow.icon,
+                    resizable: true
+                },
+                position: {
+                    width: CONFIG.paletteWindow.width,
+                    height: CONFIG.paletteWindow.height,
+                    ...(palLeft !== undefined ? { left: palLeft } : {}),
+                    ...(palTop !== undefined ? { top: palTop } : {})
+                },
+                content: palContent,
+                buttons: [
+                    { action: "close", label: CONFIG.buttons.close.label, icon: CONFIG.buttons.close.icon }
+                ],
+                render: (pEv, pDlg) => {
+                    globalThis.__ccsInsertDialog = pDlg;
+                    const pEl = pDlg.element;
+                    const pWrap = pEl.querySelector("#ccs-pal-wrap");
+                    const pHeader = pEl.querySelector(".window-header");
+                    const pFooter = pEl.querySelector(".form-footer, footer");
+
+                    const syncPalHeight = () => {
+                        if (!pEl.isConnected || !pWrap) return;
+                        const totalH = pEl.clientHeight;
+                        const headerH = pHeader?.offsetHeight ?? 36;
+                        const footerH = pFooter?.offsetHeight ?? 44;
+                        pWrap.style.height = `${Math.max(320, totalH - headerH - footerH - 36)}px`;
+                    };
+                    syncPalHeight();
+                    paletteResizeObserver?.disconnect();
+                    paletteResizeObserver = new ResizeObserver(syncPalHeight);
+                    paletteResizeObserver.observe(pEl);
+
+                    const symGrid = pEl.querySelector("#ccs-pal-sym-grid");
+                    const symToggleBtn = pEl.querySelector("#ccs-pal-sym-toggle");
+                    const symEditor = pEl.querySelector("#ccs-pal-sym-editor");
+                    const symEditList = pEl.querySelector("#ccs-pal-sym-edit-list");
+                    const symNewChar = pEl.querySelector("#ccs-pal-sym-new-char");
+                    const symNewLabel = pEl.querySelector("#ccs-pal-sym-new-label");
+                    const symAddBtn = pEl.querySelector("#ccs-pal-sym-add");
+
+                    const tplNewBtn = pEl.querySelector("#ccs-pal-tpl-new-btn");
+                    const tplForm = pEl.querySelector("#ccs-pal-tpl-form");
+                    const tplCatSel = pEl.querySelector("#ccs-pal-tpl-cat");
+                    const tplCatNew = pEl.querySelector("#ccs-pal-tpl-cat-new");
+                    const tplTitleInp = pEl.querySelector("#ccs-pal-tpl-title");
+                    const tplHtmlInp = pEl.querySelector("#ccs-pal-tpl-html");
+                    const tplCancelBtn = pEl.querySelector("#ccs-pal-tpl-cancel");
+                    const tplSaveBtn = pEl.querySelector("#ccs-pal-tpl-save");
+                    const tplList = pEl.querySelector("#ccs-pal-tpl-list");
+                    const palResetBtn = pEl.querySelector("#ccs-pal-reset");
+
+                    // Keep editor focus intact when clicking insert buttons inside the popout.
+                    const preventFocusSteal = (btn) => {
+                        btn.addEventListener("mousedown", (e) => e.preventDefault());
+                    };
+
+                    const renderSymbols = () => {
+                        symGrid.innerHTML = "";
+                        for (const sym of paletteData.symbols) {
+                            const btn = document.createElement("button");
+                            btn.type = "button";
+                            btn.style.cssText = "flex:0 0 auto;width:auto;min-width:32px;height:28px;padding:0 7px;font-size:14px;line-height:1;display:inline-flex;align-items:center;justify-content:center;";
+                            btn.title = `${sym.label} (${sym.char})`;
+                            btn.textContent = sym.char;
+                            preventFocusSteal(btn);
+                            btn.addEventListener("click", () => {
+                                insertIntoEditorAtCursor({ text: sym.char });
+                            });
+                            symGrid.appendChild(btn);
+                        }
+
+                        symEditor.style.display = editingSymbols ? "flex" : "none";
+                        symToggleBtn.innerHTML = editingSymbols
+                            ? `<i class="fa-solid fa-check"></i> Done`
+                            : `<i class="fa-solid fa-pen"></i> Edit Symbols`;
+
+                        if (!editingSymbols) return;
+
+                        symEditList.innerHTML = "";
+                        paletteData.symbols.forEach((sym, sIdx) => {
+                            const row = document.createElement("div");
+                            row.style.cssText = "display:flex;gap:4px;align-items:center;";
+                            row.innerHTML = `
+                                <input type="text" data-field="char" value="${escapeAttr(sym.char)}" style="width:68px;flex:0 0 auto;font-size:12px;height:24px;" />
+                                <input type="text" data-field="label" value="${escapeAttr(sym.label)}" style="flex:1;min-width:0;font-size:11px;height:24px;" />
+                                <button type="button" data-act="save" style="${S.topBtn}" title="Save"><i class="fa-solid fa-floppy-disk"></i></button>
+                                <button type="button" data-act="del" style="${S.topBtn}" title="Remove"><i class="${escapeAttr(CONFIG.icons.miniDelete)}"></i></button>
+                            `;
+                            const charInp = row.querySelector("[data-field='char']");
+                            const lblInp = row.querySelector("[data-field='label']");
+                            row.querySelector("[data-act='save']").addEventListener("click", async () => {
+                                const nextChar = charInp.value.trim();
+                                if (!nextChar) return ui.notifications.warn(CONFIG.notifications.paletteMissingSymbol);
+                                paletteData.symbols[sIdx] = {
+                                    ...sym,
+                                    char: nextChar,
+                                    label: lblInp.value.trim() || nextChar
+                                };
+                                await persist(CONFIG.notifications.paletteSaved);
+                                renderSymbols();
+                            });
+                            row.querySelector("[data-act='del']").addEventListener("click", async () => {
+                                paletteData.symbols.splice(sIdx, 1);
+                                await persist(CONFIG.notifications.paletteSaved);
+                                renderSymbols();
+                            });
+                            symEditList.appendChild(row);
+                        });
+                    };
+
+                    const syncTemplateCategoryDropdown = (preferredCat = "") => {
+                        const cats = Object.keys(paletteData.snippets);
+                        tplCatSel.innerHTML = cats.map(c => `<option value="${escapeAttr(c)}">${escapeAttr(c)}</option>`).join("") +
+                            `<option value="__new__">${escapeAttr(CONFIG.labels.newCategoryOption)}</option>`;
+                        if (preferredCat && cats.includes(preferredCat)) {
+                            tplCatSel.value = preferredCat;
+                        } else if (cats.length) {
+                            tplCatSel.value = cats[0];
+                        } else {
+                            tplCatSel.value = "__new__";
+                        }
+                        tplCatNew.style.display = tplCatSel.value === "__new__" ? "block" : "none";
+                    };
+
+                    const openTemplateForm = (state) => {
+                        editingSnippetState = state;
+                        tplForm.style.display = "flex";
+                        syncTemplateCategoryDropdown(state.origCat ?? "");
+                        tplCatNew.value = "";
+                        tplTitleInp.value = state.title ?? "";
+                        tplHtmlInp.value = state.html ?? "";
+                    };
+
+                    const closeTemplateForm = () => {
+                        editingSnippetState = null;
+                        tplForm.style.display = "none";
+                        tplCatNew.value = "";
+                        tplTitleInp.value = "";
+                        tplHtmlInp.value = "";
+                    };
+
+                    const renderTemplates = () => {
+                        tplList.innerHTML = "";
+                        for (const [cat, items] of Object.entries(paletteData.snippets)) {
+                            if (!items.length) continue;
+                            const group = document.createElement("div");
+                            group.style.cssText = S.group;
+
+                            const hdr = document.createElement("div");
+                            hdr.style.cssText = S.hdr;
+                            hdr.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeAttr(cat)}</span><span style="opacity:0.6;margin-left:6px;">${items.length}</span>`;
+                            group.appendChild(hdr);
+
+                            for (const tpl of items) {
+                                const row = document.createElement("div");
+                                row.style.cssText = "display:flex;align-items:center;gap:4px;padding:4px 6px;border-top:1px solid rgba(255,255,255,0.06);";
+
+                                const insertBtn = document.createElement("button");
+                                insertBtn.type = "button";
+                                insertBtn.style.cssText = "flex:1;min-width:0;text-align:left;font-size:12px;padding:3px 7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:6px;";
+                                const previewPlain = stripHtml(tpl.html);
+                                insertBtn.title = previewPlain ? `${tpl.title}\n\n${previewPlain}` : tpl.title;
+                                insertBtn.innerHTML = `<i class="fa-solid fa-file-import" style="opacity:0.7;flex:0 0 auto;"></i><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeAttr(tpl.title)}</span>`;
+                                preventFocusSteal(insertBtn);
+                                insertBtn.addEventListener("click", () => {
+                                    insertIntoEditorAtCursor({ html: tpl.html });
+                                });
+
+                                const editBtn = document.createElement("button");
+                                editBtn.type = "button";
+                                editBtn.style.cssText = S.topBtn;
+                                editBtn.title = "Edit template";
+                                editBtn.innerHTML = `<i class="fa-solid fa-pen"></i>`;
+                                editBtn.addEventListener("click", () => {
+                                    openTemplateForm({
+                                        mode: "edit",
+                                        origCat: cat,
+                                        id: tpl.id,
+                                        title: tpl.title,
+                                        html: tpl.html
+                                    });
+                                });
+
+                                const delTplBtn = document.createElement("button");
+                                delTplBtn.type = "button";
+                                delTplBtn.style.cssText = S.topBtn;
+                                delTplBtn.title = "Delete template";
+                                delTplBtn.innerHTML = `<i class="${escapeAttr(CONFIG.icons.miniDelete)}"></i>`;
+                                delTplBtn.addEventListener("click", async (e) => {
+                                    if (!e.shiftKey) {
+                                        const ok = await foundry.applications.api.DialogV2.confirm({
+                                            window: { title: CONFIG.labels.paletteDeleteSnippetTitle },
+                                            content: fmt(CONFIG.labels.paletteDeleteSnippetBody, { title: escapeAttr(tpl.title) }),
+                                            rejectClose: false
+                                        });
+                                        if (!ok) return;
+                                    }
+                                    const arr = paletteData.snippets[cat];
+                                    if (arr) {
+                                        const idx = arr.findIndex(x => x.id === tpl.id);
+                                        if (idx >= 0) arr.splice(idx, 1);
+                                        if (!arr.length) delete paletteData.snippets[cat];
+                                    }
+                                    if (editingSnippetState?.id === tpl.id) closeTemplateForm();
+                                    await persist(CONFIG.notifications.paletteSaved);
+                                    renderTemplates();
+                                });
+
+                                row.appendChild(insertBtn);
+                                row.appendChild(editBtn);
+                                row.appendChild(delTplBtn);
+                                group.appendChild(row);
+                            }
+
+                            tplList.appendChild(group);
+                        }
+                    };
+
+                    symToggleBtn.addEventListener("click", () => {
+                        editingSymbols = !editingSymbols;
+                        renderSymbols();
+                    });
+
+                    symAddBtn.addEventListener("click", async () => {
+                        const charVal = symNewChar.value.trim();
+                        if (!charVal) return ui.notifications.warn(CONFIG.notifications.paletteMissingSymbol);
+                        const labelVal = symNewLabel.value.trim() || charVal;
+                        paletteData.symbols.push({ id: generateId(), char: charVal, label: labelVal });
+                        symNewChar.value = "";
+                        symNewLabel.value = "";
+                        await persist(CONFIG.notifications.paletteSaved);
+                        renderSymbols();
+                    });
+
+                    tplCatSel.addEventListener("change", () => {
+                        tplCatNew.style.display = tplCatSel.value === "__new__" ? "block" : "none";
+                    });
+
+                    tplNewBtn.addEventListener("click", () => {
+                        openTemplateForm({
+                            mode: "new",
+                            origCat: Object.keys(paletteData.snippets)[0] ?? "",
+                            id: null,
+                            title: "",
+                            html: ""
+                        });
+                    });
+
+                    tplCancelBtn.addEventListener("click", closeTemplateForm);
+
+                    tplSaveBtn.addEventListener("click", async () => {
+                        if (!editingSnippetState) return;
+                        const htmlVal = tplHtmlInp.value.trim();
+                        if (!hasPayload(htmlVal)) return ui.notifications.warn(CONFIG.notifications.paletteMissingSnippet);
+
+                        let targetCat = tplCatSel.value;
+                        if (targetCat === "__new__") {
+                            targetCat = sanitizeCategoryName(tplCatNew.value);
+                            if (!targetCat) return ui.notifications.warn(CONFIG.notifications.missingCategory);
+                        }
+                        if (!paletteData.snippets[targetCat]) paletteData.snippets[targetCat] = [];
+
+                        const titleVal = tplTitleInp.value.trim() || deriveTitle(htmlVal);
+
+                        if (editingSnippetState.mode === "edit" && editingSnippetState.id) {
+                            const origArr = paletteData.snippets[editingSnippetState.origCat];
+                            const idx = origArr ? origArr.findIndex(x => x.id === editingSnippetState.id) : -1;
+                            const updatedTpl = { id: editingSnippetState.id, title: titleVal, html: htmlVal };
+
+                            if (idx >= 0 && editingSnippetState.origCat === targetCat) {
+                                origArr[idx] = updatedTpl;
+                            } else {
+                                if (idx >= 0) origArr.splice(idx, 1);
+                                if (origArr && !origArr.length) delete paletteData.snippets[editingSnippetState.origCat];
+                                paletteData.snippets[targetCat].push(updatedTpl);
+                            }
+                        } else {
+                            paletteData.snippets[targetCat].push({
+                                id: generateId(),
+                                title: titleVal,
+                                html: htmlVal
+                            });
+                        }
+
+                        closeTemplateForm();
+                        await persist(CONFIG.notifications.paletteSaved);
+                        renderTemplates();
+                    });
+
+                    palResetBtn.addEventListener("click", async () => {
+                        const ok = await foundry.applications.api.DialogV2.confirm({
+                            window: { title: CONFIG.labels.paletteResetTitle },
+                            content: CONFIG.labels.paletteResetBody,
+                            rejectClose: false
+                        });
+                        if (!ok) return;
+                        paletteData = foundry.utils.deepClone(CONFIG.defaultPalette);
+                        closeTemplateForm();
+                        await persist(CONFIG.notifications.paletteRestored);
+                        renderSymbols();
+                        renderTemplates();
+                    });
+
+                    refreshOpenPaletteDialog = () => {
+                        closeTemplateForm();
+                        renderSymbols();
+                        renderTemplates();
+                    };
+
+                    renderSymbols();
+                    renderTemplates();
+                },
+                close: () => {
+                    paletteResizeObserver?.disconnect();
+                    paletteResizeObserver = null;
+                    refreshOpenPaletteDialog = null;
+                    globalThis.__ccsInsertDialog = null;
+                },
+                rejectClose: false
+            });
+        };
+
+        paletteBtn.addEventListener("click", openInsertPaletteDialog);
+
         filterSel.addEventListener("change", renderList);
         searchInp.addEventListener("input", () => {
             clearTimeout(searchTimer);
@@ -1384,7 +2068,8 @@ await foundry.applications.api.DialogV2.wait({
                 version: 4,
                 exportedAt: new Date().toISOString(),
                 exportedBy: game.user.name,
-                snippets
+                snippets,
+                [PALETTE_FLAG_SECTION]: paletteData
             };
             foundry.utils.saveDataToFile(JSON.stringify(payload, null, 2), "application/json", filename);
             ui.notifications.info(fmt(CONFIG.notifications.exported, { filename }));
@@ -1409,7 +2094,11 @@ await foundry.applications.api.DialogV2.wait({
                     return ui.notifications.error(CONFIG.notifications.importReadError);
                 }
 
-                const { data: imported } = normalizeData(parsed);
+                const hasImportedPalette = Boolean(
+                    (parsed?.[PALETTE_FLAG_SECTION] && typeof parsed[PALETTE_FLAG_SECTION] === "object") ||
+                    (parsed?.snippets?.[PALETTE_FLAG_SECTION] && typeof parsed.snippets[PALETTE_FLAG_SECTION] === "object")
+                );
+                const { data: imported, palette: importedPalette } = normalizeData(parsed);
                 const catNames = Object.keys(imported);
                 const totalIncoming = countEntries(imported);
 
@@ -1459,6 +2148,7 @@ await foundry.applications.api.DialogV2.wait({
                     }
                     await backupLibrary("before-replace-import");
                     snippets = imported;
+                    if (hasImportedPalette) paletteData = importedPalette;
                     noteMsg = fmt(CONFIG.notifications.importedReplaced, { count: totalIncoming });
                 } else {
                     // id -> { cat, item }; positions are resolved via the item reference at write time,
@@ -1523,6 +2213,26 @@ await foundry.applications.api.DialogV2.wait({
                         }
                     }
 
+                    if (hasImportedPalette) {
+                        const existingSymChars = new Set(paletteData.symbols.map(s => s.char));
+                        for (const sym of importedPalette.symbols) {
+                            if (!existingSymChars.has(sym.char)) {
+                                paletteData.symbols.push(sym);
+                                existingSymChars.add(sym.char);
+                            }
+                        }
+                        for (const [pCat, pItems] of Object.entries(importedPalette.snippets)) {
+                            if (!paletteData.snippets[pCat]) paletteData.snippets[pCat] = [];
+                            const existingIds = new Set(paletteData.snippets[pCat].map(x => x.id));
+                            for (const pItem of pItems) {
+                                if (!existingIds.has(pItem.id)) {
+                                    paletteData.snippets[pCat].push(pItem);
+                                    existingIds.add(pItem.id);
+                                }
+                            }
+                        }
+                    }
+
                     noteMsg = fmt(CONFIG.notifications.importedMerged, {
                         added: addedCount,
                         updated: updatedCount,
@@ -1532,6 +2242,7 @@ await foundry.applications.api.DialogV2.wait({
 
                 if (await persist(noteMsg)) {
                     syncCategoryDropdowns();
+                    refreshOpenPaletteDialog?.();
                     const firstC = Object.keys(snippets)[0] ?? CONFIG.labels.defaultCategory;
                     if (snippets[firstC]?.length) {
                         selectEntry(firstC, 0);
@@ -1577,10 +2288,19 @@ await foundry.applications.api.DialogV2.wait({
     close: () => {
         clearTimeout(searchTimer);
         resizeObserver?.disconnect();
+        paletteResizeObserver?.disconnect();
+        if (selectionChangeHandler) {
+            document.removeEventListener("selectionchange", selectionChangeHandler);
+            selectionChangeHandler = null;
+        }
         if (controlTokenHookId !== null) {
             Hooks.off("controlToken", controlTokenHookId);
             controlTokenHookId = null;
         }
+        if (globalThis.__ccsInsertDialog?.rendered) {
+            globalThis.__ccsInsertDialog.close?.();
+        }
+        globalThis.__ccsInsertDialog = null;
         globalThis.__ccsDialog = null;
     },
     rejectClose: false
