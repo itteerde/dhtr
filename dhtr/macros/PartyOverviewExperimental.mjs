@@ -3,6 +3,8 @@
  * DAGGERHEART PARTY OVERVIEW — FOUNDRY VTT v14 (Foundryborn System v2.13+)
  * ============================================================================
  * - Read-only telemetry of tracked Actors (HP, Stress, Armor, Hope, Loadout, Features, Inventory).
+ * - Displays Active Combat Spotlight across both Full and Compact views.
+ * - Nests Companions directly under their linked PC (showing only Stress in Compact view).
  * - Persists ONLY macro configuration, tracked UUIDs, view mode, and UI collapse state on `game.user` flags.
  * - Drag & Drop World Actors from Sidebar or Tokens from Canvas to add.
  * - Drag cards/rows to reorder when Sort Mode is set to "Manual".
@@ -10,41 +12,42 @@
  */
 
 const CONFIG = {
-    // User Flag Persistence (Must be an active package scope like "world" or "daggerheart")
-    flagScope: "world",
-    flagKey: "dhPartyOverviewConfig",
+  // User Flag Persistence (Must be an active package scope like "world" or "daggerheart")
+  flagScope: "world",
+  flagKey: "dhPartyOverviewConfig",
 
-    // ApplicationV2 Window Settings
-    appId: "dh-party-overview-app",
-    windowTitle: "Daggerheart — Party Overview",
-    defaultWidth: 960,
-    defaultHeight: "auto",
+  // ApplicationV2 Window Settings
+  appId: "dh-party-overview-app",
+  windowTitle: "Daggerheart — Party Overview",
+  fullWidth: 960,
+  compactWidth: 440,
+  defaultHeight: "auto",
 
-    // Default User Flag State (overridden once saved to game.user)
-    defaults: {
-        actorUuids: [],       // Array of Actor UUIDs in manual order
-        sortMode: "manual",   // "manual" | "alpha"
-        onlineOnly: false,    // Filter to actors with at least one active non-GM owner
-        compactMode: false,   // Switch between Full cards (pips + sections) and Compact table (bars)
-        collapsed: {          // Persisted collapsible section states
-            loadout: false,
-            features: false,
-            inventory: false,
-        },
+  // Default User Flag State (overridden once saved to game.user)
+  defaults: {
+    actorUuids: [],       // Array of Actor UUIDs in manual order
+    sortMode: "manual",   // "manual" | "alpha"
+    onlineOnly: false,    // Filter to actors with at least one active non-GM owner
+    compactMode: false,   // Switch between Full cards (pips + sections) and Compact table (bars)
+    collapsed: {          // Persisted collapsible section states
+      loadout: false,
+      features: false,
+      inventory: false,
     },
+  },
 
-    // Debug Mode: Adds a "</>" button to each PC card/row that dumps Actor & Item schema to Console
-    debugMode: true,
+  // Debug Mode: Adds a "</>" button to each PC card/row that dumps Actor & Item schema to Console
+  debugMode: true,
 
-    // Max pips rendered before falling back to a compact progress bar in Full card view
-    maxInlinePips: 12,
+  // Max pips rendered before falling back to a compact progress bar in Full card view
+  maxInlinePips: 12,
 
-    // Daggerheart Rules & Item Type Config
-    baseMaxHope: 6,
-    loadoutItemTypes: ["domainCard", "feature"],
-    inventoryItemTypes: ["weapon", "armor", "consumable", "loot"],
-    // Set to true if you also want Ancestry / Community / Subclass cards listed under Features
-    includeHeritageCards: false,
+  // Daggerheart Rules & Item Type Config
+  baseMaxHope: 6,
+  loadoutItemTypes: ["domainCard", "feature"],
+  inventoryItemTypes: ["weapon", "armor", "consumable", "loot"],
+  // Set to true if you also want Ancestry / Community / Subclass cards listed under Features
+  includeHeritageCards: false,
 };
 
 /* -------------------------------------------------------------------------- */
@@ -52,266 +55,340 @@ const CONFIG = {
 /* -------------------------------------------------------------------------- */
 
 function escapeHTML(str) {
-    return foundry.utils.escapeHTML(String(str ?? ""));
+  return foundry.utils.escapeHTML(String(str ?? ""));
 }
 
 function sanitizeHTML(html) {
-    return foundry.utils.cleanHTML(String(html ?? ""));
+  return foundry.utils.cleanHTML(String(html ?? ""));
 }
 
 /**
  * Evaluates simple numeric/formula max values safely (e.g., "1", "@system.traits.strength.value")
  */
 function resolveFormulaNumber(raw, rollData) {
-    if (raw === null || raw === undefined || raw === "") return null;
-    if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
-    const str = String(raw).trim();
-    if (!isNaN(Number(str))) return Number(str);
-    try {
-        const replaced = Roll.replaceFormulaData(str, rollData, { missing: "0" });
-        const evaluated = Roll.safeEval(replaced);
-        return Number.isFinite(evaluated) ? Number(evaluated) : null;
-    } catch {
-        return null;
-    }
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  const str = String(raw).trim();
+  if (!isNaN(Number(str))) return Number(str);
+  try {
+    const replaced = Roll.replaceFormulaData(str, rollData, { missing: "0" });
+    const evaluated = Roll.safeEval(replaced);
+    return Number.isFinite(evaluated) ? Number(evaluated) : null;
+  } catch {
+    return null;
+  }
 }
 
 const SUBCLASS_TIER_ORDER = {
-    foundation: 1,
-    specialization: 2,
-    mastery: 3,
+  foundation: 1,
+  specialization: 2,
+  mastery: 3,
 };
 
 /**
  * Returns true if an item/feature is currently active/unlocked on the Actor.
  */
 function isItemUnlocked(item, actor) {
-    if (item.system?.disabled === true) return false;
+  if (item.system?.disabled === true) return false;
 
-    // Exclude vaulted domain cards
-    if (item.type === "domainCard" && item.system?.inVault === true) return false;
+  // Exclude vaulted domain cards
+  if (item.type === "domainCard" && item.system?.inVault === true) return false;
 
-    // Gate subclass features by the granting subclass's `featureState` (1=foundation, 2=specialization, 3=mastery)
-    const granter = item.system?.granter;
-    if (item.type === "feature" && granter?.type === "subclass" && granter?.id) {
-        const subclassItem = actor.items.get(granter.id);
-        if (subclassItem) {
-            const unlockedState = Number(subclassItem.system?.featureState ?? 1);
-            const requiredTier = SUBCLASS_TIER_ORDER[String(granter.identifier ?? "").toLowerCase()] ?? 1;
-            if (requiredTier > unlockedState) return false;
-        }
+  // Gate subclass features by the granting subclass's `featureState` (1=foundation, 2=specialization, 3=mastery)
+  const granter = item.system?.granter;
+  if (item.type === "feature" && granter?.type === "subclass" && granter?.id) {
+    const subclassItem = actor.items.get(granter.id);
+    if (subclassItem) {
+      const unlockedState = Number(subclassItem.system?.featureState ?? 1);
+      const requiredTier = SUBCLASS_TIER_ORDER[String(granter.identifier ?? "").toLowerCase()] ?? 1;
+      if (requiredTier > unlockedState) return false;
     }
+  }
 
-    return true;
+  return true;
 }
 
 /**
  * Normalizes a single capability, card, or inventory item for display.
  */
 function mapEntryItem(item, rollData) {
-    const usageBadges = [];
-    let isDepleted = false;
+  const usageBadges = [];
+  let isDepleted = false;
 
-    // A. Quantity badge for stackable inventory items (consumables, loot, etc.)
-    const qty = Number(item.system?.quantity ?? 1);
-    if (CONFIG.inventoryItemTypes.includes(item.type)) {
-        if (qty > 1) usageBadges.push(`×${qty}`);
-        if (qty <= 0) isDepleted = true;
+  // A. Quantity badge for stackable inventory items (consumables, loot, etc.)
+  const qty = Number(item.system?.quantity ?? 1);
+  if (CONFIG.inventoryItemTypes.includes(item.type)) {
+    if (qty > 1) usageBadges.push(`×${qty}`);
+    if (qty <= 0) isDepleted = true;
+  }
+
+  // B. Item-level Resource (e.g., Seraph "Prayer Dice" with type: "diceValue")
+  const res = item.system?.resource;
+  if (res && typeof res === "object") {
+    const val = Number(res.value ?? 0);
+    const max = resolveFormulaNumber(res.max, rollData);
+    const dieTag = res.dieFaces ? ` ${res.dieFaces}` : "";
+    if (max !== null && max > 0) {
+      usageBadges.push(`${val}/${max}${dieTag}`);
+      if (val <= 0) isDepleted = true;
+    } else if (val > 0 || res.type === "diceValue") {
+      usageBadges.push(`${val}${dieTag}`);
     }
+  }
 
-    // B. Item-level Resource (e.g., Seraph "Prayer Dice" with type: "diceValue")
-    const res = item.system?.resource;
-    if (res && typeof res === "object") {
-        const val = Number(res.value ?? 0);
-        const max = resolveFormulaNumber(res.max, rollData);
-        const dieTag = res.dieFaces ? ` ${res.dieFaces}` : "";
-        if (max !== null && max > 0) {
-            usageBadges.push(`${val}/${max}${dieTag}`);
-            if (val <= 0) isDepleted = true;
-        } else if (val > 0 || res.type === "diceValue") {
-            usageBadges.push(`${val}${dieTag}`);
-        }
+  // C. Action-level Limited Uses (value = spent uses; null/undefined = 0 spent)
+  const actions = Object.values(item.system?.actions ?? {});
+  for (const act of actions) {
+    const maxUses = resolveFormulaNumber(act.uses?.max, rollData);
+    if (maxUses !== null && maxUses > 0) {
+      const spent = act.uses?.value ?? 0;
+      const recovery = act.uses?.recovery ? `/${act.uses.recovery.replace("Rest", "")}` : "";
+      usageBadges.push(`${spent}/${maxUses}${recovery}`);
+      if (Number(spent) >= maxUses) isDepleted = true;
     }
+  }
 
-    // C. Action-level Limited Uses (value = spent uses; null/undefined = 0 spent)
-    const actions = Object.values(item.system?.actions ?? {});
-    for (const act of actions) {
-        const maxUses = resolveFormulaNumber(act.uses?.max, rollData);
-        if (maxUses !== null && maxUses > 0) {
-            const spent = act.uses?.value ?? 0;
-            const recovery = act.uses?.recovery ? `/${act.uses.recovery.replace("Rest", "")}` : "";
-            usageBadges.push(`${spent}/${maxUses}${recovery}`);
-            if (Number(spent) >= maxUses) isDepleted = true;
-        }
-    }
+  const usageLabel = usageBadges.length ? usageBadges.join(" • ") : null;
 
-    const usageLabel = usageBadges.length ? usageBadges.join(" • ") : null;
+  // Subtitle & Category Badge
+  let subtitle = "";
+  let domainKey = "";
+  const isEquipped = Boolean(item.system?.equipped);
+  const typeStr = String(item.type ?? "");
 
-    // Subtitle & Category Badge
-    let subtitle = "";
-    let domainKey = "";
-    const isEquipped = Boolean(item.system?.equipped);
-    const typeStr = String(item.type ?? "");
+  if (typeStr === "domainCard") {
+    domainKey = String(item.system?.domain ?? "").toLowerCase();
+    const domLabel = domainKey ? domainKey[0].toUpperCase() + domainKey.slice(1) : "Domain";
+    const lvl = item.system?.level ?? 1;
+    const recall = item.system?.recallCost;
+    subtitle = `${domLabel} • L${lvl}${recall !== null && recall !== undefined ? ` • Recall ${recall}` : ""}`;
+  } else if (typeStr === "feature") {
+    const granterType = item.system?.granter?.type;
+    const granterId = item.system?.granter?.identifier;
+    subtitle = granterType
+      ? `${granterType[0].toUpperCase() + granterType.slice(1)}${granterId ? ` (${granterId})` : ""}`
+      : "Feature";
+  } else if (typeStr === "weapon") {
+    const slot = item.system?.secondary ? "Secondary" : "Primary";
+    const range = item.system?.attack?.range ? ` • ${item.system.attack.range}` : "";
+    subtitle = `${isEquipped ? "Equipped • " : ""}${slot} Weapon${range}`;
+  } else if (typeStr === "armor") {
+    const tier = item.system?.tier ? ` • Tier ${item.system.tier}` : "";
+    subtitle = `${isEquipped ? "Equipped Armor" : "Armor"}${tier}`;
+  } else if (typeStr === "consumable") {
+    subtitle = "Consumable";
+  } else if (typeStr === "loot") {
+    subtitle = "Loot / Gear";
+  } else if (typeStr) {
+    subtitle = typeStr[0].toUpperCase() + typeStr.slice(1);
+  } else {
+    subtitle = "Item";
+  }
 
-    if (typeStr === "domainCard") {
-        domainKey = String(item.system?.domain ?? "").toLowerCase();
-        const domLabel = domainKey ? domainKey[0].toUpperCase() + domainKey.slice(1) : "Domain";
-        const lvl = item.system?.level ?? 1;
-        const recall = item.system?.recallCost;
-        subtitle = `${domLabel} • L${lvl}${recall !== null && recall !== undefined ? ` • Recall ${recall}` : ""}`;
-    } else if (typeStr === "feature") {
-        const granterType = item.system?.granter?.type;
-        const granterId = item.system?.granter?.identifier;
-        subtitle = granterType
-            ? `${granterType[0].toUpperCase() + granterType.slice(1)}${granterId ? ` (${granterId})` : ""}`
-            : "Feature";
-    } else if (typeStr === "weapon") {
-        const slot = item.system?.secondary ? "Secondary" : "Primary";
-        const range = item.system?.attack?.range ? ` • ${item.system.attack.range}` : "";
-        subtitle = `${isEquipped ? "Equipped • " : ""}${slot} Weapon${range}`;
-    } else if (typeStr === "armor") {
-        const tier = item.system?.tier ? ` • Tier ${item.system.tier}` : "";
-        subtitle = `${isEquipped ? "Equipped Armor" : "Armor"}${tier}`;
-    } else if (typeStr === "consumable") {
-        subtitle = "Consumable";
-    } else if (typeStr === "loot") {
-        subtitle = "Loot / Gear";
-    } else if (typeStr) {
-        subtitle = typeStr[0].toUpperCase() + typeStr.slice(1);
-    } else {
-        subtitle = "Item";
-    }
+  const rawDesc = item.system?.description;
+  const description = rawDesc ? sanitizeHTML(rawDesc) : "<em>No description available.</em>";
 
-    const rawDesc = item.system?.description;
-    const description = rawDesc ? sanitizeHTML(rawDesc) : "<em>No description available.</em>";
+  return {
+    id: item.id,
+    name: item.name,
+    type: typeStr,
+    isEquipped,
+    domainKey,
+    subtitle,
+    img: item.img || "icons/svg/mystery-man.svg",
+    recallCost: item.system?.recallCost ?? null,
+    usageLabel,
+    isDepleted,
+    description,
+  };
+}
 
-    return {
-        id: item.id,
-        name: item.name,
-        type: typeStr,
-        isEquipped,
-        domainKey,
-        subtitle,
-        img: item.img || "icons/svg/mystery-man.svg",
-        recallCost: item.system?.recallCost ?? null,
-        usageLabel,
-        isDepleted,
-        description,
-    };
+/**
+ * Checks whether an Actor currently holds the active Combat Spotlight.
+ */
+function checkActorHasSpotlight(actor) {
+  const combat = game.combat;
+  if (!combat?.started || !combat.combatant) return false;
+  const activeCombatant = combat.combatant;
+  if (activeCombatant.actorId === actor.id) return true;
+  if (activeCombatant.actor?.uuid === actor.uuid) return true;
+  if (actor.isToken && activeCombatant.tokenId === actor.parent?.id) return true;
+  return false;
 }
 
 /**
  * Extracts normalized resource, loadout, feature, and inventory telemetry from a Foundryborn Daggerheart Actor.
  */
 function extractActorTelemetry(actor) {
-    const sys = actor.system;
+  const sys = actor.system;
 
-    // Ensure derived data (such as armorScore) is recomputed after embedded item mark changes
-    if (typeof actor.prepareDerivedData === "function") {
-        actor.prepareDerivedData();
-    }
+  // Ensure derived data (such as armorScore) is recomputed after embedded item mark changes
+  if (typeof actor.prepareDerivedData === "function") {
+    actor.prepareDerivedData();
+  }
 
-    const rollData = typeof actor.getRollData === "function" ? actor.getRollData() : sys;
+  const rollData = typeof actor.getRollData === "function" ? actor.getRollData() : sys;
+  const isCompanion = actor.type === "companion";
 
-    // 1. HP & Stress (value = marked/spent, max = derived total slots)
-    const hpSrc = rollData.resources?.hitPoints ?? sys.resources?.hitPoints ?? {};
-    const hp = {
-        value: Number(hpSrc.value ?? 0),
-        max: Number(hpSrc.max ?? 0),
+  // 1. HP & Stress (value = marked/spent, max = derived total slots)
+  const hpSrc = rollData.resources?.hitPoints ?? sys.resources?.hitPoints ?? {};
+  const hp = isCompanion
+    ? null
+    : {
+      value: Number(hpSrc.value ?? 0),
+      max: Number(hpSrc.max ?? 0),
     };
 
-    const stressSrc = rollData.resources?.stress ?? sys.resources?.stress ?? {};
-    const stress = {
-        value: Number(stressSrc.value ?? 0),
-        max: Number(stressSrc.max ?? 0),
-    };
+  const stressSrc = rollData.resources?.stress ?? sys.resources?.stress ?? {};
+  const stress = {
+    value: Number(stressSrc.value ?? 0),
+    max: Number(stressSrc.max ?? 0),
+  };
 
-    // 2. Hope (system leaves hope.max as null; max is 6 minus Scars)
+  // 2. Hope (system leaves hope.max as null; max is 6 minus Scars; Companions do not track Hope)
+  let hope = null;
+  if (!isCompanion) {
     const scars = Number(rollData.scars ?? sys.scars ?? 0);
     const hopeSrc = rollData.resources?.hope ?? sys.resources?.hope ?? {};
     const derivedMaxHope = hopeSrc.max ?? Math.max(0, CONFIG.baseMaxHope - scars);
-    const hope = {
-        value: Number(hopeSrc.value ?? 0),
-        max: Number(derivedMaxHope),
+    hope = {
+      value: Number(hopeSrc.value ?? 0),
+      max: Number(derivedMaxHope),
     };
+  }
 
-    // 3. Armor (Read fresh derived armorScore from getRollData())
+  // 3. Armor (Read fresh derived armorScore from getRollData(); Companions do not track Armor)
+  let armor = null;
+  if (!isCompanion) {
     const equippedArmorItems = actor.items.filter((i) => i.type === "armor" && i.system?.equipped);
     const armorNames = equippedArmorItems.map((i) => i.name);
     const armorSrc = rollData.armorScore ?? sys.armorScore ?? null;
 
-    let armor = {
-        value: 0,
-        max: 0,
-        label: armorNames.length ? armorNames.join(", ") : "Unarmored",
+    armor = {
+      value: 0,
+      max: 0,
+      label: armorNames.length ? armorNames.join(", ") : "Unarmored",
     };
 
     if (armorSrc && typeof armorSrc === "object") {
-        armor.value = Number(armorSrc.value ?? 0);
-        armor.max = Number(armorSrc.max ?? 0);
+      armor.value = Number(armorSrc.value ?? 0);
+      armor.max = Number(armorSrc.max ?? 0);
     } else {
-        for (const item of equippedArmorItems) {
-            armor.value += Number(item.system?.marks?.value ?? item.system?.armor?.current ?? 0);
-            armor.max += Number(item.system?.marks?.max ?? item.system?.armor?.max ?? 0);
-        }
+      for (const item of equippedArmorItems) {
+        armor.value += Number(item.system?.marks?.value ?? item.system?.armor?.current ?? 0);
+        armor.max += Number(item.system?.marks?.max ?? item.system?.armor?.max ?? 0);
+      }
     }
+  }
 
-    // 4. Evasion & Damage Thresholds
-    const evasion = rollData.evasion ?? sys.evasion ?? "—";
-    const major = rollData.damageThresholds?.major ?? sys.damageThresholds?.major ?? "—";
-    const severe = rollData.damageThresholds?.severe ?? sys.damageThresholds?.severe ?? "—";
+  // 4. Optional Spotlight Resource (e.g., system.resources.spotlight if present on actor)
+  const spotSrc = rollData.resources?.spotlight ?? sys.resources?.spotlight ?? null;
+  const spotlightResource =
+    spotSrc && (spotSrc.max !== undefined || spotSrc.value !== undefined)
+      ? { value: Number(spotSrc.value ?? 0), max: Number(spotSrc.max ?? 0) }
+      : null;
 
-    // 5. Separated Loadout (Domain Cards) & Features
-    const allowedCapabilityTypes = [...CONFIG.loadoutItemTypes];
-    if (CONFIG.includeHeritageCards) {
-        allowedCapabilityTypes.push("ancestry", "community", "subclass", "class");
+  // 5. Evasion & Damage Thresholds
+  const evasion = rollData.evasion ?? sys.evasion ?? "—";
+  const major = rollData.damageThresholds?.major ?? sys.damageThresholds?.major ?? "—";
+  const severe = rollData.damageThresholds?.severe ?? sys.damageThresholds?.severe ?? "—";
+
+  // 6. Separated Loadout (Domain Cards) & Features
+  const allowedCapabilityTypes = [...CONFIG.loadoutItemTypes];
+  if (CONFIG.includeHeritageCards) {
+    allowedCapabilityTypes.push("ancestry", "community", "subclass", "class");
+  }
+
+  const activeCapabilities = actor.items.filter(
+    (i) => allowedCapabilityTypes.includes(i.type) && isItemUnlocked(i, actor)
+  );
+
+  const loadoutCards = activeCapabilities
+    .filter((i) => i.type === "domainCard")
+    .map((i) => mapEntryItem(i, rollData))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const features = activeCapabilities
+    .filter((i) => i.type !== "domainCard")
+    .map((i) => mapEntryItem(i, rollData))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  // 7. Inventory (Weapons, Armor, Consumables, Loot) — Equipped first, then alphabetical
+  const inventory = actor.items
+    .filter((i) => CONFIG.inventoryItemTypes.includes(i.type) && i.system?.disabled !== true)
+    .map((i) => mapEntryItem(i, rollData))
+    .sort((a, b) => {
+      if (a.isEquipped !== b.isEquipped) return a.isEquipped ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+  // 8. Active Player Ownership Check
+  const activePlayerOwners = game.users.filter(
+    (u) => !u.isGM && u.active && actor.testUserPermission(u, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER)
+  );
+  const nonGmOwnerIds = game.users
+    .filter((u) => !u.isGM && actor.testUserPermission(u, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER))
+    .map((u) => u.id);
+
+  // 9. Partner / Parent PC Reference (for Companions)
+  const partnerRef = sys.partner ?? sys.owner ?? sys.character ?? null;
+  const partnerUuid = typeof partnerRef === "string" ? partnerRef : partnerRef?.uuid ?? null;
+  const partnerId = typeof partnerRef === "object" ? partnerRef?.id ?? null : null;
+
+  return {
+    actor,
+    uuid: actor.uuid,
+    id: actor.id,
+    type: actor.type,
+    isCompanion,
+    partnerUuid,
+    partnerId,
+    nonGmOwnerIds,
+    name: actor.name,
+    img: actor.img,
+    hp,
+    stress,
+    armor,
+    hope,
+    spotlightResource,
+    hasCombatSpotlight: checkActorHasSpotlight(actor),
+    evasion,
+    thresholds: isCompanion ? `${evasion} Eva` : `${major} / ${severe}`,
+    loadoutCards,
+    features,
+    inventory,
+    isPlayerOnline: activePlayerOwners.length > 0,
+    ownerNames: activePlayerOwners.map((u) => u.name).join(", "),
+    companions: [],
+  };
+}
+
+/**
+ * Groups tracked Companions directly beneath their parent PC.
+ */
+function nestCompanionsUnderPCs(entries) {
+  const pcs = entries.filter((e) => !e.isCompanion);
+  const companions = entries.filter((e) => e.isCompanion);
+  const unmatched = [];
+
+  for (const comp of companions) {
+    let parent =
+      pcs.find((pc) => comp.partnerUuid && (pc.uuid === comp.partnerUuid || pc.actor.uuid === comp.partnerUuid)) ||
+      pcs.find((pc) => comp.partnerId && pc.id === comp.partnerId) ||
+      pcs.find(
+        (pc) =>
+          comp.nonGmOwnerIds.length > 0 &&
+          comp.nonGmOwnerIds.some((uid) => pc.nonGmOwnerIds.includes(uid))
+      );
+
+    if (parent) {
+      parent.companions.push(comp);
+    } else {
+      unmatched.push(comp);
     }
+  }
 
-    const activeCapabilities = actor.items.filter(
-        (i) => allowedCapabilityTypes.includes(i.type) && isItemUnlocked(i, actor)
-    );
-
-    const loadoutCards = activeCapabilities
-        .filter((i) => i.type === "domainCard")
-        .map((i) => mapEntryItem(i, rollData))
-        .sort((a, b) => a.name.localeCompare(b.name));
-
-    const features = activeCapabilities
-        .filter((i) => i.type !== "domainCard")
-        .map((i) => mapEntryItem(i, rollData))
-        .sort((a, b) => a.name.localeCompare(b.name));
-
-    // 6. Inventory (Weapons, Armor, Consumables, Loot) — Equipped first, then alphabetical
-    const inventory = actor.items
-        .filter((i) => CONFIG.inventoryItemTypes.includes(i.type) && i.system?.disabled !== true)
-        .map((i) => mapEntryItem(i, rollData))
-        .sort((a, b) => {
-            if (a.isEquipped !== b.isEquipped) return a.isEquipped ? -1 : 1;
-            return a.name.localeCompare(b.name);
-        });
-
-    // 7. Active Player Ownership Check
-    const activePlayerOwners = game.users.filter(
-        (u) => !u.isGM && u.active && actor.testUserPermission(u, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER)
-    );
-
-    return {
-        actor,
-        uuid: actor.uuid,
-        name: actor.name,
-        img: actor.img,
-        hp,
-        stress,
-        armor,
-        hope,
-        evasion,
-        thresholds: `${major} / ${severe}`,
-        loadoutCards,
-        features,
-        inventory,
-        isPlayerOnline: activePlayerOwners.length > 0,
-        ownerNames: activePlayerOwners.map((u) => u.name).join(", "),
-    };
+  return [...pcs, ...unmatched];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -319,228 +396,274 @@ function extractActorTelemetry(actor) {
 /* -------------------------------------------------------------------------- */
 
 class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2 {
-    constructor(options = {}) {
-        super(options);
-        this._hookIds = [];
-        this._draggedUuid = null;
-        this._cachedConfig = null;
-        this._injectStyles();
-    }
+  constructor(options = {}) {
+    super(options);
+    this._hookIds = [];
+    this._draggedUuid = null;
+    this._cachedConfig = null;
+    this._injectStyles();
+  }
 
-    static DEFAULT_OPTIONS = {
-        id: CONFIG.appId,
-        classes: ["dh-party-overview"],
-        tag: "section",
-        window: {
-            title: CONFIG.windowTitle,
-            icon: "fa-solid fa-shield-halved",
-            resizable: true,
-        },
-        position: {
-            width: CONFIG.defaultWidth,
-            height: CONFIG.defaultHeight,
-        },
-        actions: {
-            toggleSort: DaggerheartPartyOverviewApp.#onToggleSort,
-            toggleOnline: DaggerheartPartyOverviewApp.#onToggleOnline,
-            toggleCompact: DaggerheartPartyOverviewApp.#onToggleCompact,
-            toggleSection: DaggerheartPartyOverviewApp.#onToggleSection,
-            removeActor: DaggerheartPartyOverviewApp.#onRemoveActor,
-            openSheet: DaggerheartPartyOverviewApp.#onOpenSheet,
-            inspectLoadout: DaggerheartPartyOverviewApp.#onInspectLoadout,
-            inspectCard: DaggerheartPartyOverviewApp.#onInspectCard,
-            debugDump: DaggerheartPartyOverviewApp.#onDebugDump,
-        },
+  static DEFAULT_OPTIONS = {
+    id: CONFIG.appId,
+    classes: ["dh-party-overview"],
+    tag: "section",
+    window: {
+      title: CONFIG.windowTitle,
+      icon: "fa-solid fa-shield-halved",
+      resizable: true,
+    },
+    position: {
+      width: CONFIG.fullWidth,
+      height: CONFIG.defaultHeight,
+    },
+    actions: {
+      toggleSort: DaggerheartPartyOverviewApp.#onToggleSort,
+      toggleOnline: DaggerheartPartyOverviewApp.#onToggleOnline,
+      toggleCompact: DaggerheartPartyOverviewApp.#onToggleCompact,
+      toggleSection: DaggerheartPartyOverviewApp.#onToggleSection,
+      removeActor: DaggerheartPartyOverviewApp.#onRemoveActor,
+      openSheet: DaggerheartPartyOverviewApp.#onOpenSheet,
+      inspectLoadout: DaggerheartPartyOverviewApp.#onInspectLoadout,
+      inspectCard: DaggerheartPartyOverviewApp.#onInspectCard,
+      debugDump: DaggerheartPartyOverviewApp.#onDebugDump,
+    },
+  };
+
+  /* --------------------------- Flag Management ---------------------------- */
+
+  get userConfig() {
+    if (!this._cachedConfig) {
+      const saved = game.user.getFlag(CONFIG.flagScope, CONFIG.flagKey) ?? {};
+      this._cachedConfig = foundry.utils.mergeObject(foundry.utils.deepClone(CONFIG.defaults), saved);
+    }
+    return this._cachedConfig;
+  }
+
+  async updateUserConfig(patch) {
+    const next = foundry.utils.mergeObject(this.userConfig, patch, { inplace: false });
+    this._cachedConfig = next;
+    await game.user.setFlag(CONFIG.flagScope, CONFIG.flagKey, next);
+    return next;
+  }
+
+  /* --------------------------- Lifecycle & Hooks -------------------------- */
+
+  async _onFirstRender(context, options) {
+    await super._onFirstRender(context, options);
+    this._registerHooks();
+    this._bindDelegatedEvents();
+
+    // Sync initial window width to saved compactMode state
+    const targetWidth = this.userConfig.compactMode ? CONFIG.compactWidth : CONFIG.fullWidth;
+    if (this.position.width !== targetWidth) {
+      this.setPosition({ width: targetWidth });
+    }
+  }
+
+  async _onClose(options) {
+    this._unregisterHooks();
+    return super._onClose(options);
+  }
+
+  _registerHooks() {
+    if (this._hookIds.length) return;
+
+    const isTrackedActor = (actor) => {
+      if (!actor) return false;
+      const tracked = this.userConfig.actorUuids;
+      if (tracked.includes(actor.uuid)) return true;
+      if (actor.parent?.uuid && tracked.includes(actor.parent.uuid)) return true;
+      return false;
     };
 
-    /* --------------------------- Flag Management ---------------------------- */
+    const rerenderIfTracked = (actor) => {
+      if (!isTrackedActor(actor)) return;
+      queueMicrotask(() => this.render({ force: false }));
+    };
 
-    get userConfig() {
-        if (!this._cachedConfig) {
-            const saved = game.user.getFlag(CONFIG.flagScope, CONFIG.flagKey) ?? {};
-            this._cachedConfig = foundry.utils.mergeObject(foundry.utils.deepClone(CONFIG.defaults), saved);
-        }
-        return this._cachedConfig;
+    const rerenderOnCombat = () => {
+      queueMicrotask(() => this.render({ force: false }));
+    };
+
+    const onActorUpdate = Hooks.on("updateActor", (actor) => rerenderIfTracked(actor));
+    const onActorDelete = Hooks.on("deleteActor", (actor) => rerenderIfTracked(actor));
+    const onTokenUpdate = Hooks.on("updateToken", (tokenDoc) => rerenderIfTracked(tokenDoc?.actor));
+    const onTokenDelete = Hooks.on("deleteToken", (tokenDoc) => rerenderIfTracked(tokenDoc?.actor));
+    const onItemUpdate = Hooks.on("updateItem", (item) => rerenderIfTracked(item.parent));
+    const onItemCreate = Hooks.on("createItem", (item) => rerenderIfTracked(item.parent));
+    const onItemDelete = Hooks.on("deleteItem", (item) => rerenderIfTracked(item.parent));
+    const onEffectUpdate = Hooks.on("updateActiveEffect", (effect) => rerenderIfTracked(effect.parent));
+    const onEffectCreate = Hooks.on("createActiveEffect", (effect) => rerenderIfTracked(effect.parent));
+    const onEffectDelete = Hooks.on("deleteActiveEffect", (effect) => rerenderIfTracked(effect.parent));
+
+    // Combat & Spotlight Hooks
+    const onCombatStart = Hooks.on("combatStart", rerenderOnCombat);
+    const onCombatTurn = Hooks.on("combatTurn", rerenderOnCombat);
+    const onCombatRound = Hooks.on("combatRound", rerenderOnCombat);
+    const onUpdateCombat = Hooks.on("updateCombat", rerenderOnCombat);
+    const onDeleteCombat = Hooks.on("deleteCombat", rerenderOnCombat);
+    const onUpdateCombatant = Hooks.on("updateCombatant", rerenderOnCombat);
+
+    const onUserUpdate = Hooks.on("updateUser", (user, changes) => {
+      if (user.id === game.user.id && foundry.utils.hasProperty(changes, `flags.${CONFIG.flagScope}.${CONFIG.flagKey}`)) {
+        this._cachedConfig = null;
+        this.render({ force: false });
+      }
+      if ("active" in changes) {
+        this.render({ force: false });
+      }
+    });
+
+    this._hookIds = [
+      ["updateActor", onActorUpdate],
+      ["deleteActor", onActorDelete],
+      ["updateToken", onTokenUpdate],
+      ["deleteToken", onTokenDelete],
+      ["updateItem", onItemUpdate],
+      ["createItem", onItemCreate],
+      ["deleteItem", onItemDelete],
+      ["updateActiveEffect", onEffectUpdate],
+      ["createActiveEffect", onEffectCreate],
+      ["deleteActiveEffect", onEffectDelete],
+      ["combatStart", onCombatStart],
+      ["combatTurn", onCombatTurn],
+      ["combatRound", onCombatRound],
+      ["updateCombat", onUpdateCombat],
+      ["deleteCombat", onDeleteCombat],
+      ["updateCombatant", onUpdateCombatant],
+      ["updateUser", onUserUpdate],
+    ];
+  }
+
+  _unregisterHooks() {
+    for (const [hookName, id] of this._hookIds) {
+      Hooks.off(hookName, id);
+    }
+    this._hookIds = [];
+  }
+
+  /* --------------------------- Data Preparation --------------------------- */
+
+  async _prepareContext(options) {
+    const cfg = this.userConfig;
+    const resolved = [];
+
+    for (const uuid of cfg.actorUuids) {
+      const doc = await fromUuid(uuid);
+      const actor = doc instanceof Actor ? doc : doc?.actor;
+      if (actor) {
+        resolved.push(extractActorTelemetry(actor));
+      }
     }
 
-    async updateUserConfig(patch) {
-        const next = foundry.utils.mergeObject(this.userConfig, patch, { inplace: false });
-        this._cachedConfig = next;
-        await game.user.setFlag(CONFIG.flagScope, CONFIG.flagKey, next);
-        return next;
+    const totalCount = resolved.length;
+    let visible = cfg.onlineOnly ? resolved.filter((r) => r.isPlayerOnline) : resolved;
+
+    if (cfg.sortMode === "alpha") {
+      visible = [...visible].sort((a, b) => a.name.localeCompare(b.name));
     }
 
-    /* --------------------------- Lifecycle & Hooks -------------------------- */
+    const groupedMembers = nestCompanionsUnderPCs(visible);
+    const combatActive = Boolean(game.combat?.started);
+    const spotlightActor = combatActive ? game.combat?.combatant?.actor ?? null : null;
+    const hasSpotlightColumn =
+      combatActive || resolved.some((r) => r.spotlightResource !== null);
 
-    async _onFirstRender(context, options) {
-        await super._onFirstRender(context, options);
-        this._registerHooks();
-        this._bindDelegatedEvents();
-    }
+    return {
+      cfg,
+      members: groupedMembers,
+      totalCount,
+      visibleCount: visible.length,
+      combatActive,
+      spotlightActor,
+      hasSpotlightColumn,
+    };
+  }
 
-    async _onClose(options) {
-        this._unregisterHooks();
-        return super._onClose(options);
-    }
+  /* --------------------------- HTML Rendering ----------------------------- */
 
-    _registerHooks() {
-        if (this._hookIds.length) return;
+  async _renderHTML(context, options) {
+    const { cfg, members, totalCount, visibleCount, combatActive, spotlightActor, hasSpotlightColumn } = context;
+    const isCompact = Boolean(cfg.compactMode);
 
-        const isTrackedActor = (actor) => {
-            if (!actor) return false;
-            const tracked = this.userConfig.actorUuids;
-            if (tracked.includes(actor.uuid)) return true;
-            // Match synthetic token actors when a Token UUID was stored
-            if (actor.parent?.uuid && tracked.includes(actor.parent.uuid)) return true;
-            return false;
-        };
+    const combatBannerHTML = combatActive
+      ? `<span class="dh-po-spotlight-pill" title="Active Combat Spotlight">
+                 <i class="fa-solid fa-sun"></i>
+                 <span>Spotlight: <strong>${escapeHTML(spotlightActor?.name ?? "None")}</strong></span>
+               </span>`
+      : "";
 
-        const rerenderIfTracked = (actor) => {
-            if (!isTrackedActor(actor)) return;
-            // Defer one microtask so Foundry completes prepareDerivedData() on the Actor/Items
-            queueMicrotask(() => this.render({ force: false }));
-        };
-
-        const onActorUpdate = Hooks.on("updateActor", (actor) => rerenderIfTracked(actor));
-        const onActorDelete = Hooks.on("deleteActor", (actor) => rerenderIfTracked(actor));
-        const onTokenUpdate = Hooks.on("updateToken", (tokenDoc) => rerenderIfTracked(tokenDoc?.actor));
-        const onTokenDelete = Hooks.on("deleteToken", (tokenDoc) => rerenderIfTracked(tokenDoc?.actor));
-        const onItemUpdate = Hooks.on("updateItem", (item) => rerenderIfTracked(item.parent));
-        const onItemCreate = Hooks.on("createItem", (item) => rerenderIfTracked(item.parent));
-        const onItemDelete = Hooks.on("deleteItem", (item) => rerenderIfTracked(item.parent));
-        const onEffectUpdate = Hooks.on("updateActiveEffect", (effect) => rerenderIfTracked(effect.parent));
-        const onEffectCreate = Hooks.on("createActiveEffect", (effect) => rerenderIfTracked(effect.parent));
-        const onEffectDelete = Hooks.on("deleteActiveEffect", (effect) => rerenderIfTracked(effect.parent));
-        const onUserUpdate = Hooks.on("updateUser", (user, changes) => {
-            if (user.id === game.user.id && foundry.utils.hasProperty(changes, `flags.${CONFIG.flagScope}.${CONFIG.flagKey}`)) {
-                this._cachedConfig = null;
-                this.render({ force: false });
-            }
-            if ("active" in changes) {
-                this.render({ force: false });
-            }
-        });
-
-        this._hookIds = [
-            ["updateActor", onActorUpdate],
-            ["deleteActor", onActorDelete],
-            ["updateToken", onTokenUpdate],
-            ["deleteToken", onTokenDelete],
-            ["updateItem", onItemUpdate],
-            ["createItem", onItemCreate],
-            ["deleteItem", onItemDelete],
-            ["updateActiveEffect", onEffectUpdate],
-            ["createActiveEffect", onEffectCreate],
-            ["deleteActiveEffect", onEffectDelete],
-            ["updateUser", onUserUpdate],
-        ];
-    }
-
-    _unregisterHooks() {
-        for (const [hookName, id] of this._hookIds) {
-            Hooks.off(hookName, id);
-        }
-        this._hookIds = [];
-    }
-
-    /* --------------------------- Data Preparation --------------------------- */
-
-    async _prepareContext(options) {
-        const cfg = this.userConfig;
-        const resolved = [];
-
-        for (const uuid of cfg.actorUuids) {
-            const doc = await fromUuid(uuid);
-            const actor = doc instanceof Actor ? doc : doc?.actor;
-            if (actor) {
-                resolved.push(extractActorTelemetry(actor));
-            }
-        }
-
-        const totalCount = resolved.length;
-        let visible = cfg.onlineOnly ? resolved.filter((r) => r.isPlayerOnline) : resolved;
-
-        if (cfg.sortMode === "alpha") {
-            visible = [...visible].sort((a, b) => a.name.localeCompare(b.name));
-        }
-
-        return {
-            cfg,
-            members: visible,
-            totalCount,
-            visibleCount: visible.length,
-        };
-    }
-
-    /* --------------------------- HTML Rendering ----------------------------- */
-
-    async _renderHTML(context, options) {
-        const { cfg, members, totalCount, visibleCount } = context;
-        const isCompact = Boolean(cfg.compactMode);
-
-        const toolbarHTML = `
-      <header class="dh-po-toolbar">
+    const toolbarHTML = `
+      <header class="dh-po-toolbar ${isCompact ? "is-compact" : ""}">
         <div class="dh-po-controls">
           <button type="button" class="dh-po-btn" data-action="toggleSort" title="Switch between Manual drag order and Alphabetical order">
             <i class="fa-solid ${cfg.sortMode === "manual" ? "fa-grip-lines" : "fa-arrow-down-a-z"}"></i>
-            <span>Sort: <strong>${cfg.sortMode === "manual" ? "Manual" : "A–Z"}</strong></span>
+            <span>${cfg.sortMode === "manual" ? "Manual" : "A–Z"}</span>
           </button>
 
           <button type="button" class="dh-po-btn ${cfg.onlineOnly ? "is-active" : ""}" data-action="toggleOnline" title="Show only characters whose player is currently online">
             <i class="fa-solid fa-user-check"></i>
-            <span>Online Only</span>
+            <span>Online</span>
           </button>
 
-          <button type="button" class="dh-po-btn ${isCompact ? "is-active" : ""}" data-action="toggleCompact" title="Switch between Full card view and Compact table view">
+          <button type="button" class="dh-po-btn ${isCompact ? "is-active" : ""}" data-action="toggleCompact" title="Switch between Full card view and Ultra-Compact table view">
             <i class="fa-solid ${isCompact ? "fa-table-cells-large" : "fa-table-list"}"></i>
-            <span>View: <strong>${isCompact ? "Compact" : "Full"}</strong></span>
+            <span>${isCompact ? "Compact" : "Full"}</span>
           </button>
         </div>
 
         <div class="dh-po-meta">
+          ${combatBannerHTML}
           <span class="dh-po-count" title="Visible / Total Tracked Characters">
-            Showing <strong>${visibleCount}</strong> / ${totalCount}
+            <strong>${visibleCount}</strong>/${totalCount}
           </span>
-          <span class="dh-po-hint">Drop Actors here to track</span>
         </div>
       </header>
     `;
 
-        let bodyHTML = "";
-        if (!members.length) {
-            bodyHTML = `
+    let bodyHTML = "";
+    if (!members.length) {
+      bodyHTML = `
         <div class="dh-po-empty">
           <i class="fa-solid fa-users-viewfinder"></i>
           <p>${totalCount === 0
-                    ? "Drag and drop PC Actors from the sidebar (or Tokens from the canvas) into this window."
-                    : "No tracked characters match the active 'Online Only' filter."}</p>
+          ? "Drag and drop PC Actors or Companions from the sidebar (or Tokens from the canvas) into this window."
+          : "No tracked characters match the active 'Online' filter."}</p>
         </div>`;
-        } else if (isCompact) {
-            bodyHTML = this._renderCompactTable(members, cfg);
-        } else {
-            bodyHTML = `<div class="dh-po-grid">${members.map((m) => this._renderMemberCard(m, cfg)).join("")}</div>`;
-        }
-
-        const wrapper = document.createElement("div");
-        wrapper.className = "dh-po-container";
-        wrapper.innerHTML = `${toolbarHTML}${bodyHTML}`;
-        return wrapper;
+    } else if (isCompact) {
+      bodyHTML = this._renderCompactTable(members, cfg, { combatActive, hasSpotlightColumn });
+    } else {
+      bodyHTML = `<div class="dh-po-grid">${members.map((m) => this._renderMemberCard(m, cfg)).join("")}</div>`;
     }
 
-    _renderHeaderBlock(m, { compact = false } = {}) {
-        const debugBtn = CONFIG.debugMode
-            ? `<button type="button" class="dh-icon-btn" data-action="debugDump" data-uuid="${escapeHTML(m.uuid)}" title="Dump Derived & Raw Schema to Console (F12)">
+    const wrapper = document.createElement("div");
+    wrapper.className = `dh-po-container ${isCompact ? "is-compact" : ""}`;
+    wrapper.innerHTML = `${toolbarHTML}${bodyHTML}`;
+    return wrapper;
+  }
+
+  _renderHeaderBlock(m) {
+    const debugBtn = CONFIG.debugMode
+      ? `<button type="button" class="dh-icon-btn" data-action="debugDump" data-uuid="${escapeHTML(m.uuid)}" title="Dump Derived & Raw Schema to Console (F12)">
            <i class="fa-solid fa-code"></i>
          </button>`
-            : "";
+      : "";
 
-        return `
-      <div class="dh-pc-header ${compact ? "is-compact" : ""}">
+    const spotlightBadge = m.hasCombatSpotlight
+      ? `<span class="dh-card-spotlight-badge" title="Currently in the Combat Spotlight">
+                 <i class="fa-solid fa-sun"></i> Spotlight
+               </span>`
+      : "";
+
+    return `
+      <div class="dh-pc-header">
         <img class="dh-pc-avatar" src="${escapeHTML(m.img)}" alt="${escapeHTML(m.name)}" data-action="openSheet" data-uuid="${escapeHTML(m.uuid)}" title="Open Character Sheet" />
         <div class="dh-pc-identity">
           <div class="dh-pc-name-row">
             <span class="dh-status-dot ${m.isPlayerOnline ? "is-online" : "is-offline"}" title="${m.isPlayerOnline ? `Online: ${escapeHTML(m.ownerNames)}` : "Player Offline"}"></span>
             <a class="dh-pc-name" data-action="openSheet" data-uuid="${escapeHTML(m.uuid)}">${escapeHTML(m.name)}</a>
+            ${spotlightBadge}
           </div>
           <div class="dh-pc-substats">
             <span title="Evasion"><strong>Eva:</strong> ${escapeHTML(m.evasion)}</span>
@@ -558,67 +681,139 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         </div>
       </div>
     `;
+  }
+
+  _renderProgressBar(statObj, cssClass, tooltipPrefix, extraClass = "") {
+    if (!statObj) {
+      return `<div class="dh-bar-dash" title="${escapeHTML(tooltipPrefix)}: Not Applicable">—</div>`;
     }
+    const safeMax = Math.max(0, Number(statObj.max ?? 0));
+    const safeCur = Math.max(0, Number(statObj.value ?? 0));
+    const pct = safeMax > 0 ? Math.min(100, Math.round((safeCur / safeMax) * 100)) : 0;
+    const label = safeMax > 0 ? `${safeCur}/${safeMax}` : `${safeCur}`;
 
-    _renderProgressBar(current, max, cssClass, tooltipPrefix, extraClass = "") {
-        const safeMax = Math.max(0, Number(max ?? 0));
-        const safeCur = Math.max(0, Number(current ?? 0));
-        const pct = safeMax > 0 ? Math.min(100, Math.round((safeCur / safeMax) * 100)) : 0;
-        const label = safeMax > 0 ? `${safeCur}/${safeMax}` : `${safeCur}`;
-
-        return `
+    return `
       <div class="dh-bar-cell ${cssClass} ${extraClass}" title="${escapeHTML(tooltipPrefix)}: ${escapeHTML(label)}">
         <div class="dh-bar-fill" style="width: ${pct}%;"></div>
         <span class="dh-bar-text">${escapeHTML(label)}</span>
       </div>
     `;
+  }
+
+  _renderCompactSpotlightCell(m, combatActive) {
+    if (m.isCompanion && !m.hasCombatSpotlight && !m.spotlightResource) {
+      return `<div class="dh-bar-dash">—</div>`;
+    }
+    if (m.spotlightResource) {
+      return this._renderProgressBar(
+        m.spotlightResource,
+        "is-spotlight",
+        "Spotlight",
+        m.hasCombatSpotlight ? "is-active-turn" : ""
+      );
+    }
+    if (combatActive) {
+      return m.hasCombatSpotlight
+        ? `<div class="dh-spot-indicator is-active" title="${escapeHTML(m.name)} has the Spotlight"><i class="fa-solid fa-sun"></i></div>`
+        : `<div class="dh-bar-dash" title="Waiting for Spotlight">—</div>`;
+    }
+    return `<div class="dh-bar-dash">—</div>`;
+  }
+
+  _renderCompactRow(m, isDraggable, { isNestedCompanion = false, combatActive = false, hasSpotlightColumn = false } = {}) {
+    const tooltipLines = [
+      `${m.name}${m.isCompanion ? " (Companion)" : ""}`,
+      `Status: ${m.isPlayerOnline ? `Online (${m.ownerNames})` : "Offline"}`,
+      `Evasion: ${m.evasion} • Thresh: ${m.thresholds}`,
+      m.hasCombatSpotlight ? "★ ACTIVE SPOTLIGHT" : null,
+      "Click portrait to open sheet • Right-click to remove",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const spotlightColHTML = hasSpotlightColumn
+      ? `<div class="dh-compact-col is-spot">${this._renderCompactSpotlightCell(m, combatActive)}</div>`
+      : "";
+
+    return `
+      <div class="dh-compact-row dh-reorderable ${isNestedCompanion ? "is-companion-row" : ""} ${m.hasCombatSpotlight ? "has-spotlight" : ""}"
+           data-uuid="${escapeHTML(m.uuid)}"
+           ${isDraggable ? 'draggable="true"' : ""}>
+        <div class="dh-compact-col is-avatar">
+          ${isNestedCompanion ? `<span class="dh-companion-elbow" aria-hidden="true">└</span>` : ""}
+          <div class="dh-compact-avatar-wrap"
+               data-action="openSheet"
+               data-uuid="${escapeHTML(m.uuid)}"
+               title="${escapeHTML(tooltipLines)}">
+            <img class="dh-compact-avatar ${isNestedCompanion ? "is-round" : ""}"
+                 src="${escapeHTML(m.img)}"
+                 alt="${escapeHTML(m.name)}" />
+            <span class="dh-compact-dot ${m.isPlayerOnline ? "is-online" : "is-offline"}"></span>
+          </div>
+        </div>
+        <div class="dh-compact-col is-stat">
+          ${this._renderProgressBar(m.hp, "is-hp", `${m.name} — Marked HP`)}
+        </div>
+        <div class="dh-compact-col is-stat">
+          ${this._renderProgressBar(m.stress, "is-stress", `${m.name} — Marked Stress`)}
+        </div>
+        <div class="dh-compact-col is-stat">
+          ${this._renderProgressBar(m.armor, "is-armor", `${m.name} — Marked Armor (${m.armor?.label ?? "None"})`)}
+        </div>
+        <div class="dh-compact-col is-stat">
+          ${this._renderProgressBar(m.hope, "is-hope", `${m.name} — Current Hope`)}
+        </div>
+        ${spotlightColHTML}
+      </div>
+    `;
+  }
+
+  _renderCompactTable(members, cfg, { combatActive, hasSpotlightColumn }) {
+    const isDraggable = cfg.sortMode === "manual";
+    const rows = [];
+
+    for (const m of members) {
+      rows.push(
+        this._renderCompactRow(m, isDraggable, {
+          isNestedCompanion: m.isCompanion,
+          combatActive,
+          hasSpotlightColumn,
+        })
+      );
+      for (const comp of m.companions ?? []) {
+        rows.push(
+          this._renderCompactRow(comp, isDraggable, {
+            isNestedCompanion: true,
+            combatActive,
+            hasSpotlightColumn,
+          })
+        );
+      }
     }
 
-    _renderCompactTable(members, cfg) {
-        const isDraggable = cfg.sortMode === "manual";
+    const spotHeader = hasSpotlightColumn
+      ? `<div class="dh-compact-th is-spot" title="Spotlight"><i class="fa-solid fa-sun dh-th-icon is-spot"></i></div>`
+      : "";
 
-        const rowsHTML = members
-            .map(
-                (m) => `
-        <div class="dh-compact-row dh-reorderable" data-uuid="${escapeHTML(m.uuid)}" ${isDraggable ? 'draggable="true"' : ""}>
-          <div class="dh-compact-col is-char">
-            ${this._renderHeaderBlock(m, { compact: true })}
-          </div>
-          <div class="dh-compact-col is-stat">
-            ${this._renderProgressBar(m.hp.value, m.hp.max, "is-hp", "Marked HP")}
-          </div>
-          <div class="dh-compact-col is-stat">
-            ${this._renderProgressBar(m.stress.value, m.stress.max, "is-stress", "Marked Stress")}
-          </div>
-          <div class="dh-compact-col is-stat">
-            ${this._renderProgressBar(m.armor.value, m.armor.max, "is-armor", `Marked Armor (${m.armor.label})`)}
-          </div>
-          <div class="dh-compact-col is-stat">
-            ${this._renderProgressBar(m.hope.value, m.hope.max, "is-hope", "Current Hope")}
-          </div>
-        </div>
-      `
-            )
-            .join("");
-
-        return `
-      <div class="dh-compact-table">
+    return `
+      <div class="dh-compact-table ${hasSpotlightColumn ? "has-spot-col" : ""}">
         <div class="dh-compact-thead">
-          <div class="dh-compact-th is-char">Character</div>
-          <div class="dh-compact-th is-stat">HP</div>
-          <div class="dh-compact-th is-stat">Stress</div>
-          <div class="dh-compact-th is-stat">Armor</div>
-          <div class="dh-compact-th is-stat">Hope</div>
+          <div class="dh-compact-th is-avatar"></div>
+          <div class="dh-compact-th is-stat" title="Hit Points"><i class="fa-solid fa-heart dh-th-icon is-hp"></i></div>
+          <div class="dh-compact-th is-stat" title="Stress"><i class="fa-solid fa-bolt dh-th-icon is-stress"></i></div>
+          <div class="dh-compact-th is-stat" title="Armor"><i class="fa-solid fa-shield dh-th-icon is-armor"></i></div>
+          <div class="dh-compact-th is-stat" title="Hope"><i class="fa-solid fa-sparkles dh-th-icon is-hope"></i></div>
+          ${spotHeader}
         </div>
         <div class="dh-compact-tbody">
-          ${rowsHTML}
+          ${rows.join("")}
         </div>
       </div>
     `;
-    }
+  }
 
-    _renderItemEntry(actorUuid, item) {
-        return `
+  _renderItemEntry(actorUuid, item) {
+    return `
       <div role="button" tabindex="0"
         class="dh-entry-row is-${escapeHTML(item.type)} ${item.isEquipped ? "is-equipped" : ""} ${item.isDepleted ? "is-depleted" : ""}"
         data-action="inspectCard"
@@ -633,14 +828,14 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         ${item.usageLabel ? `<span class="dh-entry-uses">${escapeHTML(item.usageLabel)}</span>` : ""}
       </div>
     `;
-    }
+  }
 
-    _renderCollapsibleSection({ sectionKey, title, icon, items, actorUuid, isCollapsed, emptyText }) {
-        const listHTML = items.length
-            ? items.map((item) => this._renderItemEntry(actorUuid, item)).join("")
-            : `<div class="dh-po-muted">${escapeHTML(emptyText)}</div>`;
+  _renderCollapsibleSection({ sectionKey, title, icon, items, actorUuid, isCollapsed, emptyText }) {
+    const listHTML = items.length
+      ? items.map((item) => this._renderItemEntry(actorUuid, item)).join("")
+      : `<div class="dh-po-muted">${escapeHTML(emptyText)}</div>`;
 
-        return `
+    return `
       <section class="dh-pc-section ${isCollapsed ? "is-collapsed" : ""}">
         <div role="button" tabindex="0"
           class="dh-section-toggle"
@@ -660,269 +855,350 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         </div>
       </section>
     `;
-    }
+  }
 
-    _renderMemberCard(m, cfg) {
-        const isDraggable = cfg.sortMode === "manual";
+  _renderFullCompanionSubcard(comp) {
+    const renderPips = (statObj, cssClass, tooltipPrefix) => {
+      if (!statObj || !statObj.max || statObj.max <= 0) return `<span class="dh-po-num">${statObj?.value ?? 0}</span>`;
+      const filled = Math.min(Math.max(statObj.value, 0), statObj.max);
+      let pips = "";
+      for (let i = 0; i < statObj.max; i++) {
+        pips += `<span class="dh-pip ${cssClass} ${i < filled ? "is-filled" : ""}"></span>`;
+      }
+      return `<div class="dh-pip-row" title="${escapeHTML(tooltipPrefix)}: ${statObj.value} / ${statObj.max}">${pips}</div><span class="dh-po-num">${statObj.value}/${statObj.max}</span>`;
+    };
 
-        const renderPips = (current, max, cssClass, tooltipPrefix) => {
-            if (!max || max <= 0) return `<span class="dh-po-num">${current}</span>`;
-            if (max > CONFIG.maxInlinePips) {
-                return `${this._renderProgressBar(current, max, cssClass, tooltipPrefix, "is-inline")}`;
-            }
-            const filled = Math.min(Math.max(current, 0), max);
-            let pips = "";
-            for (let i = 0; i < max; i++) {
-                pips += `<span class="dh-pip ${cssClass} ${i < filled ? "is-filled" : ""}"></span>`;
-            }
-            return `<div class="dh-pip-row" title="${escapeHTML(tooltipPrefix)}: ${current} / ${max}">${pips}</div><span class="dh-po-num">${current}/${max}</span>`;
-        };
+    const compFeatures = [...comp.loadoutCards, ...comp.features]
+      .map((item) => this._renderItemEntry(comp.uuid, item))
+      .join("");
 
-        const loadoutSection = this._renderCollapsibleSection({
-            sectionKey: "loadout",
-            title: "Loadout",
-            icon: "fa-solid fa-clone",
-            items: m.loadoutCards,
-            actorUuid: m.uuid,
-            isCollapsed: Boolean(cfg.collapsed?.loadout),
-            emptyText: "No active domain cards",
-        });
+    return `
+      <div class="dh-companion-subcard ${comp.hasCombatSpotlight ? "has-spotlight" : ""}">
+        <div class="dh-companion-header">
+          <img class="dh-companion-avatar" src="${escapeHTML(comp.img)}" alt="${escapeHTML(comp.name)}" data-action="openSheet" data-uuid="${escapeHTML(comp.uuid)}" title="Open Companion Sheet" />
+          <div class="dh-companion-meta">
+            <div class="dh-pc-name-row">
+              <a class="dh-pc-name" data-action="openSheet" data-uuid="${escapeHTML(comp.uuid)}">${escapeHTML(comp.name)}</a>
+              <span class="dh-companion-tag">Companion</span>
+              ${comp.hasCombatSpotlight ? `<span class="dh-card-spotlight-badge"><i class="fa-solid fa-sun"></i> Spotlight</span>` : ""}
+            </div>
+            <div class="dh-pc-substats">
+              <span><strong>Eva:</strong> ${escapeHTML(comp.evasion)}</span>
+            </div>
+          </div>
+          <div class="dh-pc-card-actions">
+            <button type="button" class="dh-icon-btn is-danger" data-action="removeActor" data-uuid="${escapeHTML(comp.uuid)}" title="Remove Companion">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+        </div>
+        <div class="dh-res-row">
+          <span class="dh-res-label">Stress</span>
+          ${renderPips(comp.stress, "is-stress", "Marked Stress")}
+        </div>
+        ${compFeatures ? `<div class="dh-section-body">${compFeatures}</div>` : ""}
+      </div>
+    `;
+  }
 
-        const featuresSection = this._renderCollapsibleSection({
-            sectionKey: "features",
-            title: "Features",
-            icon: "fa-solid fa-star",
-            items: m.features,
-            actorUuid: m.uuid,
-            isCollapsed: Boolean(cfg.collapsed?.features),
-            emptyText: "No active features",
-        });
+  _renderMemberCard(m, cfg) {
+    const isDraggable = cfg.sortMode === "manual";
 
-        const inventorySection = this._renderCollapsibleSection({
-            sectionKey: "inventory",
-            title: "Inventory",
-            icon: "fa-solid fa-suitcase",
-            items: m.inventory,
-            actorUuid: m.uuid,
-            isCollapsed: Boolean(cfg.collapsed?.inventory),
-            emptyText: "No inventory items",
-        });
+    const renderPips = (statObj, cssClass, tooltipPrefix) => {
+      if (!statObj) return `<span class="dh-po-num">—</span>`;
+      const { value: current, max } = statObj;
+      if (!max || max <= 0) return `<span class="dh-po-num">${current}</span>`;
+      if (max > CONFIG.maxInlinePips) {
+        return `${this._renderProgressBar(statObj, cssClass, tooltipPrefix, "is-inline")}`;
+      }
+      const filled = Math.min(Math.max(current, 0), max);
+      let pips = "";
+      for (let i = 0; i < max; i++) {
+        pips += `<span class="dh-pip ${cssClass} ${i < filled ? "is-filled" : ""}"></span>`;
+      }
+      return `<div class="dh-pip-row" title="${escapeHTML(tooltipPrefix)}: ${current} / ${max}">${pips}</div><span class="dh-po-num">${current}/${max}</span>`;
+    };
 
-        return `
-      <article class="dh-pc-card dh-reorderable" data-uuid="${escapeHTML(m.uuid)}" ${isDraggable ? 'draggable="true"' : ""}>
-        ${this._renderHeaderBlock(m)}
-
-        <div class="dh-pc-resources">
+    const resourcesHTML = m.isCompanion
+      ? `
+          <div class="dh-res-row">
+            <span class="dh-res-label">Stress</span>
+            ${renderPips(m.stress, "is-stress", "Marked Stress")}
+          </div>`
+      : `
           <div class="dh-res-row">
             <span class="dh-res-label">HP</span>
-            ${renderPips(m.hp.value, m.hp.max, "is-hp", "Marked HP")}
+            ${renderPips(m.hp, "is-hp", "Marked HP")}
           </div>
           <div class="dh-res-row">
             <span class="dh-res-label">Stress</span>
-            ${renderPips(m.stress.value, m.stress.max, "is-stress", "Marked Stress")}
+            ${renderPips(m.stress, "is-stress", "Marked Stress")}
           </div>
           <div class="dh-res-row">
-            <span class="dh-res-label" title="${escapeHTML(m.armor.label)}">Armor</span>
-            ${renderPips(m.armor.value, m.armor.max, "is-armor", `Marked Armor (${m.armor.label})`)}
+            <span class="dh-res-label" title="${escapeHTML(m.armor?.label ?? "")}">Armor</span>
+            ${renderPips(m.armor, "is-armor", `Marked Armor (${m.armor?.label ?? ""})`)}
           </div>
           <div class="dh-res-row">
             <span class="dh-res-label">Hope</span>
-            ${renderPips(m.hope.value, m.hope.max, "is-hope", "Current Hope")}
+            ${renderPips(m.hope, "is-hope", "Current Hope")}
           </div>
+          ${m.spotlightResource
+        ? `<div class="dh-res-row">
+                       <span class="dh-res-label">Spotlight</span>
+                       ${renderPips(m.spotlightResource, "is-spotlight", "Spotlight")}
+                     </div>`
+        : ""
+      }`;
+
+    const loadoutSection = m.isCompanion
+      ? ""
+      : this._renderCollapsibleSection({
+        sectionKey: "loadout",
+        title: "Loadout",
+        icon: "fa-solid fa-clone",
+        items: m.loadoutCards,
+        actorUuid: m.uuid,
+        isCollapsed: Boolean(cfg.collapsed?.loadout),
+        emptyText: "No active domain cards",
+      });
+
+    const featuresSection = this._renderCollapsibleSection({
+      sectionKey: "features",
+      title: "Features",
+      icon: "fa-solid fa-star",
+      items: m.features,
+      actorUuid: m.uuid,
+      isCollapsed: Boolean(cfg.collapsed?.features),
+      emptyText: "No active features",
+    });
+
+    const inventorySection = m.isCompanion
+      ? ""
+      : this._renderCollapsibleSection({
+        sectionKey: "inventory",
+        title: "Inventory",
+        icon: "fa-solid fa-suitcase",
+        items: m.inventory,
+        actorUuid: m.uuid,
+        isCollapsed: Boolean(cfg.collapsed?.inventory),
+        emptyText: "No inventory items",
+      });
+
+    const companionsHTML = (m.companions ?? [])
+      .map((comp) => this._renderFullCompanionSubcard(comp))
+      .join("");
+
+    return `
+      <article class="dh-pc-card dh-reorderable ${m.hasCombatSpotlight ? "has-spotlight" : ""}" data-uuid="${escapeHTML(m.uuid)}" ${isDraggable ? 'draggable="true"' : ""}>
+        ${this._renderHeaderBlock(m)}
+
+        <div class="dh-pc-resources">
+          ${resourcesHTML}
         </div>
 
+        ${companionsHTML}
         ${loadoutSection}
         ${featuresSection}
         ${inventorySection}
       </article>
     `;
+  }
+
+  _replaceHTML(result, content, options) {
+    content.replaceChildren(result);
+  }
+
+  /* --------------------------- Drag & Drop & Keyboard --------------------- */
+
+  _bindDelegatedEvents() {
+    const root = this.element;
+    if (!root) return;
+
+    // Right-click on compact avatar removes the actor from the tracker
+    root.addEventListener("contextmenu", (ev) => {
+      const avatarWrap = ev.target.closest(".dh-compact-avatar-wrap[data-uuid]");
+      if (!avatarWrap) return;
+      ev.preventDefault();
+      DaggerheartPartyOverviewApp.#onRemoveActor.call(this, ev, avatarWrap);
+    });
+
+    // Keyboard activation for accessible role="button" elements
+    root.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter" && ev.key !== " ") return;
+      const btn = ev.target.closest("[role='button'][data-action]");
+      if (!btn) return;
+      ev.preventDefault();
+      btn.click();
+    });
+
+    // Delegated card/row reordering in Manual sort mode
+    root.addEventListener("dragstart", (ev) => {
+      if (this.userConfig.sortMode !== "manual") return;
+      const el = ev.target.closest(".dh-reorderable[draggable='true']");
+      if (!el) return;
+      this._draggedUuid = el.dataset.uuid;
+      el.classList.add("is-dragging");
+      ev.dataTransfer.effectAllowed = "move";
+      ev.dataTransfer.setData("text/plain", JSON.stringify({ type: "DHCardReorder", uuid: this._draggedUuid }));
+    });
+
+    root.addEventListener("dragend", () => {
+      this._draggedUuid = null;
+      root.querySelectorAll(".dh-reorderable").forEach((c) => c.classList.remove("is-dragging", "is-drag-over"));
+    });
+
+    root.addEventListener("dragover", (ev) => {
+      if (!this._draggedUuid) return;
+      const el = ev.target.closest(".dh-reorderable");
+      if (!el || this._draggedUuid === el.dataset.uuid) return;
+      ev.preventDefault();
+      el.classList.add("is-drag-over");
+    });
+
+    root.addEventListener("dragleave", (ev) => {
+      const el = ev.target.closest(".dh-reorderable");
+      if (!el) return;
+      if (!ev.relatedTarget || !el.contains(ev.relatedTarget)) {
+        el.classList.remove("is-drag-over");
+      }
+    });
+
+    root.addEventListener("drop", async (ev) => {
+      if (!this._draggedUuid) return;
+      const el = ev.target.closest(".dh-reorderable");
+      if (!el || this._draggedUuid === el.dataset.uuid) return;
+
+      ev.preventDefault();
+      ev.stopPropagation();
+
+      const targetUuid = el.dataset.uuid;
+      const list = [...this.userConfig.actorUuids];
+      const fromIdx = list.indexOf(this._draggedUuid);
+      const toIdx = list.indexOf(targetUuid);
+
+      if (fromIdx !== -1 && toIdx !== -1) {
+        const [moved] = list.splice(fromIdx, 1);
+        list.splice(toIdx, 0, moved);
+        await this.updateUserConfig({ actorUuids: list });
+      }
+    });
+  }
+
+  _onRender(context, options) {
+    super._onRender(context, options);
+
+    const DragDropImpl = foundry.applications?.ux?.DragDrop?.implementation ?? DragDrop;
+    const dd = new DragDropImpl({
+      dropSelector: ".dh-po-container",
+      callbacks: {
+        drop: this.#onDropExternal.bind(this),
+      },
+    });
+    dd.bind(this.element);
+  }
+
+  async #onDropExternal(event) {
+    let data;
+    try {
+      data = JSON.parse(event.dataTransfer.getData("text/plain"));
+    } catch {
+      return;
     }
 
-    _replaceHTML(result, content, options) {
-        content.replaceChildren(result);
+    if (!data || data.type === "DHCardReorder") return;
+
+    if (typeof data.uuid === "string" && data.uuid.startsWith("Compendium.")) {
+      ui.notifications.warn("Import the Actor into the World before adding it to the Party Overview.");
+      return;
     }
 
-    /* --------------------------- Drag & Drop & Keyboard --------------------- */
-
-    _bindDelegatedEvents() {
-        const root = this.element;
-        if (!root) return;
-
-        // Keyboard activation for accessible role="button" elements
-        root.addEventListener("keydown", (ev) => {
-            if (ev.key !== "Enter" && ev.key !== " ") return;
-            const btn = ev.target.closest("[role='button'][data-action]");
-            if (!btn) return;
-            ev.preventDefault();
-            btn.click();
-        });
-
-        // Delegated card/row reordering in Manual sort mode
-        root.addEventListener("dragstart", (ev) => {
-            if (this.userConfig.sortMode !== "manual") return;
-            const el = ev.target.closest(".dh-reorderable[draggable='true']");
-            if (!el) return;
-            this._draggedUuid = el.dataset.uuid;
-            el.classList.add("is-dragging");
-            ev.dataTransfer.effectAllowed = "move";
-            ev.dataTransfer.setData("text/plain", JSON.stringify({ type: "DHCardReorder", uuid: this._draggedUuid }));
-        });
-
-        root.addEventListener("dragend", () => {
-            this._draggedUuid = null;
-            root.querySelectorAll(".dh-reorderable").forEach((c) => c.classList.remove("is-dragging", "is-drag-over"));
-        });
-
-        root.addEventListener("dragover", (ev) => {
-            if (!this._draggedUuid) return;
-            const el = ev.target.closest(".dh-reorderable");
-            if (!el || this._draggedUuid === el.dataset.uuid) return;
-            ev.preventDefault();
-            el.classList.add("is-drag-over");
-        });
-
-        root.addEventListener("dragleave", (ev) => {
-            const el = ev.target.closest(".dh-reorderable");
-            if (!el) return;
-            if (!ev.relatedTarget || !el.contains(ev.relatedTarget)) {
-                el.classList.remove("is-drag-over");
-            }
-        });
-
-        root.addEventListener("drop", async (ev) => {
-            if (!this._draggedUuid) return;
-            const el = ev.target.closest(".dh-reorderable");
-            if (!el || this._draggedUuid === el.dataset.uuid) return;
-
-            ev.preventDefault();
-            ev.stopPropagation();
-
-            const targetUuid = el.dataset.uuid;
-            const list = [...this.userConfig.actorUuids];
-            const fromIdx = list.indexOf(this._draggedUuid);
-            const toIdx = list.indexOf(targetUuid);
-
-            if (fromIdx !== -1 && toIdx !== -1) {
-                const [moved] = list.splice(fromIdx, 1);
-                list.splice(toIdx, 0, moved);
-                await this.updateUserConfig({ actorUuids: list });
-            }
-        });
+    let actor = null;
+    if (data.type === "Actor") {
+      actor = await fromUuid(data.uuid);
+    } else if (data.type === "Token") {
+      const tokenDoc = await fromUuid(data.uuid);
+      actor = tokenDoc?.actor ?? null;
     }
 
-    _onRender(context, options) {
-        super._onRender(context, options);
-
-        const DragDropImpl = foundry.applications?.ux?.DragDrop?.implementation ?? DragDrop;
-        const dd = new DragDropImpl({
-            dropSelector: ".dh-po-container",
-            callbacks: {
-                drop: this.#onDropExternal.bind(this),
-            },
-        });
-        dd.bind(this.element);
+    if (!actor) {
+      ui.notifications.warn("Only World Actors or Canvas Tokens can be dropped into the Party Overview.");
+      return;
     }
 
-    async #onDropExternal(event) {
-        let data;
-        try {
-            data = JSON.parse(event.dataTransfer.getData("text/plain"));
-        } catch {
-            return;
-        }
-
-        if (!data || data.type === "DHCardReorder") return;
-
-        if (typeof data.uuid === "string" && data.uuid.startsWith("Compendium.")) {
-            ui.notifications.warn("Import the Actor into the World before adding it to the Party Overview.");
-            return;
-        }
-
-        let actor = null;
-        if (data.type === "Actor") {
-            actor = await fromUuid(data.uuid);
-        } else if (data.type === "Token") {
-            const tokenDoc = await fromUuid(data.uuid);
-            actor = tokenDoc?.actor ?? null;
-        }
-
-        if (!actor) {
-            ui.notifications.warn("Only World Actors or Canvas Tokens can be dropped into the Party Overview.");
-            return;
-        }
-
-        const current = this.userConfig.actorUuids;
-        if (current.includes(actor.uuid)) {
-            ui.notifications.info(`${actor.name} is already in the Party Overview.`);
-            return;
-        }
-
-        await this.updateUserConfig({ actorUuids: [...current, actor.uuid] });
+    const current = this.userConfig.actorUuids;
+    if (current.includes(actor.uuid)) {
+      ui.notifications.info(`${actor.name} is already in the Party Overview.`);
+      return;
     }
 
-    /* --------------------------- UI Action Handlers ------------------------- */
+    await this.updateUserConfig({ actorUuids: [...current, actor.uuid] });
+  }
 
-    static async #onToggleSort() {
-        const nextMode = this.userConfig.sortMode === "manual" ? "alpha" : "manual";
-        await this.updateUserConfig({ sortMode: nextMode });
-    }
+  /* --------------------------- UI Action Handlers ------------------------- */
 
-    static async #onToggleOnline() {
-        await this.updateUserConfig({ onlineOnly: !this.userConfig.onlineOnly });
-    }
+  static async #onToggleSort() {
+    const nextMode = this.userConfig.sortMode === "manual" ? "alpha" : "manual";
+    await this.updateUserConfig({ sortMode: nextMode });
+  }
 
-    static async #onToggleCompact() {
-        await this.updateUserConfig({ compactMode: !this.userConfig.compactMode });
-    }
+  static async #onToggleOnline() {
+    await this.updateUserConfig({ onlineOnly: !this.userConfig.onlineOnly });
+  }
 
-    static async #onToggleSection(event, target) {
-        const sectionKey = target.dataset.section;
-        if (!sectionKey) return;
-        const currentCollapsed = this.userConfig.collapsed ?? {};
-        await this.updateUserConfig({
-            collapsed: {
-                ...currentCollapsed,
-                [sectionKey]: !currentCollapsed[sectionKey],
-            },
-        });
-    }
+  static async #onToggleCompact() {
+    const nextCompact = !this.userConfig.compactMode;
+    await this.updateUserConfig({ compactMode: nextCompact });
+    this.setPosition({ width: nextCompact ? CONFIG.compactWidth : CONFIG.fullWidth });
+  }
 
-    static async #onRemoveActor(event, target) {
-        const uuid = target.dataset.uuid;
-        const doc = await fromUuid(uuid);
-        const name = doc?.name ?? "this character";
+  static async #onToggleSection(event, target) {
+    const sectionKey = target.dataset.section;
+    if (!sectionKey) return;
+    const currentCollapsed = this.userConfig.collapsed ?? {};
+    await this.updateUserConfig({
+      collapsed: {
+        ...currentCollapsed,
+        [sectionKey]: !currentCollapsed[sectionKey],
+      },
+    });
+  }
 
-        const confirmed = await foundry.applications.api.DialogV2.confirm({
-            window: { title: "Remove Character from Overview" },
-            content: `<p>Remove <strong>${escapeHTML(name)}</strong> from your Party Overview tracker?</p>`,
-            yes: { label: "Remove", icon: "fa-solid fa-trash" },
-            no: { label: "Cancel", default: true },
-        });
+  static async #onRemoveActor(event, target) {
+    const uuid = target.dataset.uuid;
+    const doc = await fromUuid(uuid);
+    const name = doc?.name ?? "this character";
 
-        if (!confirmed) return;
+    const confirmed = await foundry.applications.api.DialogV2.confirm({
+      window: { title: "Remove Character from Overview" },
+      content: `<p>Remove <strong>${escapeHTML(name)}</strong> from your Party Overview tracker?</p>`,
+      yes: { label: "Remove", icon: "fa-solid fa-trash" },
+      no: { label: "Cancel", default: true },
+    });
 
-        const filtered = this.userConfig.actorUuids.filter((id) => id !== uuid);
-        await this.updateUserConfig({ actorUuids: filtered });
-    }
+    if (!confirmed) return;
 
-    static async #onOpenSheet(event, target) {
-        const doc = await fromUuid(target.dataset.uuid);
-        const actor = doc instanceof Actor ? doc : doc?.actor;
-        actor?.sheet?.render(true);
-    }
+    const filtered = this.userConfig.actorUuids.filter((id) => id !== uuid);
+    await this.updateUserConfig({ actorUuids: filtered });
+  }
 
-    static async #onInspectLoadout(event, target) {
-        const doc = await fromUuid(target.dataset.uuid);
-        const actor = doc instanceof Actor ? doc : doc?.actor;
-        if (!actor) return;
+  static async #onOpenSheet(event, target) {
+    const doc = await fromUuid(target.dataset.uuid);
+    const actor = doc instanceof Actor ? doc : doc?.actor;
+    actor?.sheet?.render(true);
+  }
 
-        const telemetry = extractActorTelemetry(actor);
+  static async #onInspectLoadout(event, target) {
+    const doc = await fromUuid(target.dataset.uuid);
+    const actor = doc instanceof Actor ? doc : doc?.actor;
+    if (!actor) return;
 
-        const renderGroup = (title, items) => {
-            if (!items.length) return "";
-            const cards = items
-                .map(
-                    (item) => `
+    const telemetry = extractActorTelemetry(actor);
+
+    const renderGroup = (title, items) => {
+      if (!items.length) return "";
+      const cards = items
+        .map(
+          (item) => `
           <div style="border:1px solid var(--color-border-light-tertiary); border-radius:6px; padding:8px 10px; margin-bottom:8px; background:rgba(0,0,0,0.18);">
             <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
               <img src="${escapeHTML(item.img)}" alt="" style="width:28px; height:28px; min-width:28px; border-radius:4px; object-fit:cover; border:1px solid rgba(255,255,255,0.2);" />
@@ -934,47 +1210,47 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
             </div>
             <div style="font-size:0.92em; line-height:1.4;">${item.description}</div>
           </div>`
-                )
-                .join("");
-            return `<h3 style="margin:6px 0 8px; font-size:0.95em; text-transform:uppercase; letter-spacing:0.05em; opacity:0.85;">${escapeHTML(title)} (${items.length})</h3>${cards}`;
-        };
+        )
+        .join("");
+      return `<h3 style="margin:6px 0 8px; font-size:0.95em; text-transform:uppercase; letter-spacing:0.05em; opacity:0.85;">${escapeHTML(title)} (${items.length})</h3>${cards}`;
+    };
 
-        const contentHTML =
-            renderGroup("Loadout", telemetry.loadoutCards) +
-            renderGroup("Features", telemetry.features) +
-            renderGroup("Inventory", telemetry.inventory) ||
-            `<p>No active loadout items, features, or inventory found on ${escapeHTML(actor.name)}.</p>`;
+    const contentHTML =
+      renderGroup("Loadout", telemetry.loadoutCards) +
+      renderGroup("Features", telemetry.features) +
+      renderGroup("Inventory", telemetry.inventory) ||
+      `<p>No active loadout items, features, or inventory found on ${escapeHTML(actor.name)}.</p>`;
 
-        new foundry.applications.api.DialogV2({
-            window: {
-                title: `${actor.name} — Loadout, Features & Inventory`,
-                icon: "fa-solid fa-layer-group",
-                resizable: true,
-            },
-            position: { width: 540, height: 580 },
-            content: `<div style="max-height:500px; overflow-y:auto; padding-right:4px;">${contentHTML}</div>`,
-            buttons: [{ action: "close", label: "Close", default: true }],
-        }).render(true);
-    }
+    new foundry.applications.api.DialogV2({
+      window: {
+        title: `${actor.name} — Loadout, Features & Inventory`,
+        icon: "fa-solid fa-layer-group",
+        resizable: true,
+      },
+      position: { width: 540, height: 580 },
+      content: `<div style="max-height:500px; overflow-y:auto; padding-right:4px;">${contentHTML}</div>`,
+      buttons: [{ action: "close", label: "Close", default: true }],
+    }).render(true);
+  }
 
-    static async #onInspectCard(event, target) {
-        const doc = await fromUuid(target.dataset.uuid);
-        const actor = doc instanceof Actor ? doc : doc?.actor;
-        if (!actor) return;
+  static async #onInspectCard(event, target) {
+    const doc = await fromUuid(target.dataset.uuid);
+    const actor = doc instanceof Actor ? doc : doc?.actor;
+    if (!actor) return;
 
-        const telemetry = extractActorTelemetry(actor);
-        const allItems = [...telemetry.loadoutCards, ...telemetry.features, ...telemetry.inventory];
-        const item = allItems.find((i) => i.id === target.dataset.itemId);
-        if (!item) return;
+    const telemetry = extractActorTelemetry(actor);
+    const allItems = [...telemetry.loadoutCards, ...telemetry.features, ...telemetry.inventory];
+    const item = allItems.find((i) => i.id === target.dataset.itemId);
+    if (!item) return;
 
-        new foundry.applications.api.DialogV2({
-            window: {
-                title: `${actor.name} — ${item.name}`,
-                icon: "fa-solid fa-scroll",
-                resizable: true,
-            },
-            position: { width: 440 },
-            content: `
+    new foundry.applications.api.DialogV2({
+      window: {
+        title: `${actor.name} — ${item.name}`,
+        icon: "fa-solid fa-scroll",
+        resizable: true,
+      },
+      position: { width: 440 },
+      content: `
         <div style="display:flex; flex-direction:column; gap:10px;">
           <div style="display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--color-border-light-tertiary); padding-bottom:8px;">
             <img src="${escapeHTML(item.img)}" alt="" style="width:36px; height:36px; min-width:36px; border-radius:6px; object-fit:cover; border:1px solid rgba(255,255,255,0.2);" />
@@ -987,34 +1263,34 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
           <div style="line-height:1.45; max-height:380px; overflow-y:auto;">${item.description}</div>
         </div>
       `,
-            buttons: [{ action: "close", label: "Close", default: true }],
-        }).render(true);
-    }
+      buttons: [{ action: "close", label: "Close", default: true }],
+    }).render(true);
+  }
 
-    static async #onDebugDump(event, target) {
-        const doc = await fromUuid(target.dataset.uuid);
-        const actor = doc instanceof Actor ? doc : doc?.actor;
-        if (!actor) return;
+  static async #onDebugDump(event, target) {
+    const doc = await fromUuid(target.dataset.uuid);
+    const actor = doc instanceof Actor ? doc : doc?.actor;
+    if (!actor) return;
 
-        console.group(`%c[Daggerheart Party Overview Debug] ${actor.name}`, "color: #d4af37; font-weight: bold;");
-        console.log("Normalized Telemetry:", extractActorTelemetry(actor));
-        console.log("Derived actor.system:", actor.system);
-        console.log("actor.getRollData():", actor.getRollData());
-        console.log("Items:", actor.items.map((i) => ({ id: i.id, name: i.name, type: i.type, system: i.system })));
-        console.groupEnd();
+    console.group(`%c[Daggerheart Party Overview Debug] ${actor.name}`, "color: #d4af37; font-weight: bold;");
+    console.log("Normalized Telemetry:", extractActorTelemetry(actor));
+    console.log("Derived actor.system:", actor.system);
+    console.log("actor.getRollData():", actor.getRollData());
+    console.log("Items:", actor.items.map((i) => ({ id: i.id, name: i.name, type: i.type, system: i.system })));
+    console.groupEnd();
 
-        ui.notifications.info(`Dumped ${actor.name}'s derived & raw schema to DevTools Console (F12).`);
-    }
+    ui.notifications.info(`Dumped ${actor.name}'s derived & raw schema to DevTools Console (F12).`);
+  }
 
-    /* --------------------------- Scoped Styling ----------------------------- */
+  /* --------------------------- Scoped Styling ----------------------------- */
 
-    _injectStyles() {
-        const styleId = `${CONFIG.appId}-styles`;
-        document.getElementById(styleId)?.remove();
+  _injectStyles() {
+    const styleId = `${CONFIG.appId}-styles`;
+    document.getElementById(styleId)?.remove();
 
-        const style = document.createElement("style");
-        style.id = styleId;
-        style.textContent = `
+    const style = document.createElement("style");
+    style.id = styleId;
+    style.textContent = `
       #${CONFIG.appId} {
         max-height: 85vh;
       }
@@ -1027,7 +1303,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       #${CONFIG.appId} .dh-po-container {
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 8px;
         padding: 4px;
       }
       #${CONFIG.appId} .dh-po-toolbar {
@@ -1035,27 +1311,27 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         flex-wrap: wrap;
         justify-content: space-between;
         align-items: center;
-        gap: 8px;
-        padding: 6px 8px;
+        gap: 6px;
+        padding: 5px 8px;
         border-radius: 6px;
-        background: rgba(0, 0, 0, 0.25);
+        background: rgba(0, 0, 0, 0.28);
         border: 1px solid rgba(255, 255, 255, 0.08);
       }
       #${CONFIG.appId} .dh-po-controls {
         display: flex;
         flex-wrap: wrap;
-        gap: 6px;
+        gap: 4px;
       }
       #${CONFIG.appId} .dh-po-btn {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: 4px 10px;
-        font-size: 0.85rem;
+        gap: 5px;
+        padding: 3px 8px;
+        font-size: 0.78rem;
         border-radius: 4px;
         cursor: pointer;
         background: rgba(255, 255, 255, 0.06);
-        border: 1px solid rgba(255, 255, 255, 0.15);
+        border: 1px solid rgba(255, 255, 255, 0.14);
         color: inherit;
       }
       #${CONFIG.appId} .dh-po-btn:hover {
@@ -1068,14 +1344,26 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       #${CONFIG.appId} .dh-po-meta {
         display: flex;
         align-items: center;
-        gap: 12px;
-        font-size: 0.82rem;
-        opacity: 0.85;
+        gap: 8px;
+        font-size: 0.78rem;
+        opacity: 0.9;
       }
-      #${CONFIG.appId} .dh-po-hint {
-        font-style: italic;
-        opacity: 0.7;
+      #${CONFIG.appId} .dh-po-spotlight-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 0.74rem;
+        background: rgba(232, 114, 44, 0.25);
+        border: 1px solid #e8722c;
+        color: #ffb380;
       }
+      #${CONFIG.appId} .dh-po-spotlight-pill i {
+        color: #ff8c42;
+      }
+
+      /* Full Card Grid */
       #${CONFIG.appId} .dh-po-grid {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
@@ -1085,14 +1373,14 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       #${CONFIG.appId} .dh-po-empty {
         grid-column: 1 / -1;
         text-align: center;
-        padding: 28px 16px;
+        padding: 24px 14px;
         border: 1px dashed rgba(255, 255, 255, 0.2);
         border-radius: 8px;
         opacity: 0.75;
       }
       #${CONFIG.appId} .dh-po-empty i {
-        font-size: 1.8rem;
-        margin-bottom: 8px;
+        font-size: 1.6rem;
+        margin-bottom: 6px;
       }
       #${CONFIG.appId} .dh-pc-card {
         display: flex;
@@ -1102,8 +1390,12 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         border-radius: 8px;
         background: rgba(20, 20, 26, 0.78);
         border: 1px solid rgba(255, 255, 255, 0.12);
-        transition: transform 0.12s ease, border-color 0.12s ease;
+        transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
         overflow: hidden;
+      }
+      #${CONFIG.appId} .dh-pc-card.has-spotlight {
+        border-color: #e8722c;
+        box-shadow: 0 0 0 1px rgba(232, 114, 44, 0.6), 0 0 14px rgba(232, 114, 44, 0.22);
       }
       #${CONFIG.appId} .dh-reorderable[draggable="true"] {
         cursor: grab;
@@ -1116,7 +1408,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         box-shadow: 0 0 0 1px #d4af37;
       }
 
-      /* Shared Character Header Block (Used in Full Cards & Compact Table Rows) */
+      /* Full Card Header */
       #${CONFIG.appId} .dh-pc-header {
         display: flex;
         align-items: center;
@@ -1133,13 +1425,6 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         border: 1px solid rgba(255, 255, 255, 0.22);
         cursor: pointer;
         flex: 0 0 42px;
-      }
-      #${CONFIG.appId} .dh-pc-header.is-compact .dh-pc-avatar {
-        width: 34px;
-        height: 34px;
-        min-width: 34px;
-        max-width: 34px;
-        flex: 0 0 34px;
       }
       #${CONFIG.appId} .dh-pc-identity {
         flex: 1;
@@ -1171,11 +1456,23 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         text-overflow: ellipsis;
         cursor: pointer;
       }
-      #${CONFIG.appId} .dh-pc-header.is-compact .dh-pc-name {
-        font-size: 0.92rem;
-      }
       #${CONFIG.appId} .dh-pc-name:hover {
         text-decoration: underline;
+      }
+      #${CONFIG.appId} .dh-card-spotlight-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-size: 0.68rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        background: rgba(232, 114, 44, 0.28);
+        border: 1px solid #e8722c;
+        color: #ffb380;
+        flex-shrink: 0;
       }
       #${CONFIG.appId} .dh-pc-substats {
         display: flex;
@@ -1183,10 +1480,6 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         font-size: 0.78rem;
         opacity: 0.85;
         margin-top: 2px;
-      }
-      #${CONFIG.appId} .dh-pc-header.is-compact .dh-pc-substats {
-        font-size: 0.74rem;
-        gap: 8px;
       }
       #${CONFIG.appId} .dh-pc-card-actions {
         display: flex;
@@ -1216,55 +1509,170 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         color: #ff7b72;
       }
 
-      /* Compact Mode Aligned Table & Progress Bars */
+      /* Nested Companion Sub-card (Full View) */
+      #${CONFIG.appId} .dh-companion-subcard {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 7px 8px;
+        margin-left: 8px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.035);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-left: 3px solid #8957e5;
+      }
+      #${CONFIG.appId} .dh-companion-subcard.has-spotlight {
+        border-color: #e8722c;
+        box-shadow: 0 0 8px rgba(232, 114, 44, 0.25);
+      }
+      #${CONFIG.appId} .dh-companion-header {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      #${CONFIG.appId} .dh-companion-avatar {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        object-fit: cover;
+        border: 1px solid rgba(255, 255, 255, 0.24);
+        cursor: pointer;
+      }
+      #${CONFIG.appId} .dh-companion-meta {
+        flex: 1;
+        min-width: 0;
+      }
+      #${CONFIG.appId} .dh-companion-meta .dh-pc-name {
+        font-size: 0.86rem;
+      }
+      #${CONFIG.appId} .dh-companion-tag {
+        font-size: 0.65rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(137, 87, 229, 0.25);
+        color: #d2a8ff;
+      }
+
+      /* Ultra-Compact Mode Table (Matches Reference Screenshot) */
       #${CONFIG.appId} .dh-compact-table {
         display: flex;
         flex-direction: column;
-        border-radius: 8px;
-        overflow-x: auto;
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        background: rgba(20, 20, 26, 0.78);
+        border-radius: 6px;
+        overflow: hidden;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: rgba(18, 17, 24, 0.92);
       }
       #${CONFIG.appId} .dh-compact-thead,
       #${CONFIG.appId} .dh-compact-row {
         display: grid;
-        grid-template-columns: minmax(250px, 2.2fr) repeat(4, minmax(84px, 1fr));
+        grid-template-columns: 44px repeat(4, minmax(56px, 1fr));
         align-items: center;
         gap: 8px;
-        padding: 6px 10px;
+        padding: 4px 8px;
+      }
+      #${CONFIG.appId} .dh-compact-table.has-spot-col .dh-compact-thead,
+      #${CONFIG.appId} .dh-compact-table.has-spot-col .dh-compact-row {
+        grid-template-columns: 44px repeat(4, minmax(52px, 1fr)) 54px;
       }
       #${CONFIG.appId} .dh-compact-thead {
-        position: sticky;
-        top: 0;
-        z-index: 2;
-        background: rgba(12, 12, 16, 0.94);
-        border-bottom: 1px solid rgba(255, 255, 255, 0.14);
-        font-size: 0.75rem;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        opacity: 0.9;
+        background: rgba(255, 255, 255, 0.04);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+        padding-top: 6px;
+        padding-bottom: 6px;
       }
-      #${CONFIG.appId} .dh-compact-th.is-stat {
-        text-align: center;
+      #${CONFIG.appId} .dh-compact-th {
+        display: flex;
+        align-items: center;
+        justify-content: center;
       }
+      #${CONFIG.appId} .dh-th-icon {
+        font-size: 0.85rem;
+      }
+      #${CONFIG.appId} .dh-th-icon.is-hp { color: #e5534b; }
+      #${CONFIG.appId} .dh-th-icon.is-stress { color: #a371f7; }
+      #${CONFIG.appId} .dh-th-icon.is-armor { color: #539bf5; }
+      #${CONFIG.appId} .dh-th-icon.is-hope { color: #e3b341; }
+      #${CONFIG.appId} .dh-th-icon.is-spot { color: #e8722c; }
+
       #${CONFIG.appId} .dh-compact-row {
-        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-        transition: background 0.1s ease, border-color 0.1s ease;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        transition: background 0.1s ease;
       }
       #${CONFIG.appId} .dh-compact-row:last-child {
         border-bottom: none;
       }
       #${CONFIG.appId} .dh-compact-row:hover {
-        background: rgba(255, 255, 255, 0.04);
+        background: rgba(255, 255, 255, 0.05);
       }
+      #${CONFIG.appId} .dh-compact-row.has-spotlight {
+        background: rgba(232, 114, 44, 0.16);
+        box-shadow: inset 2px 0 0 #e8722c;
+      }
+      #${CONFIG.appId} .dh-compact-col.is-avatar {
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 2px;
+      }
+      #${CONFIG.appId} .dh-companion-elbow {
+        font-family: monospace;
+        font-size: 0.9rem;
+        line-height: 1;
+        opacity: 0.55;
+        margin-left: 2px;
+      }
+      #${CONFIG.appId} .dh-compact-avatar-wrap {
+        position: relative;
+        width: 34px;
+        height: 34px;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      #${CONFIG.appId} .dh-compact-row.is-companion-row .dh-compact-avatar-wrap {
+        width: 24px;
+        height: 24px;
+      }
+      #${CONFIG.appId} .dh-compact-avatar {
+        width: 100%;
+        height: 100%;
+        border-radius: 4px;
+        object-fit: cover;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        display: block;
+      }
+      #${CONFIG.appId} .dh-compact-avatar.is-round {
+        border-radius: 50%;
+      }
+      #${CONFIG.appId} .dh-compact-row.has-spotlight .dh-compact-avatar {
+        border-color: #e8722c;
+        box-shadow: 0 0 6px rgba(232, 114, 44, 0.7);
+      }
+      #${CONFIG.appId} .dh-compact-dot {
+        position: absolute;
+        bottom: -2px;
+        right: -2px;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        border: 1px solid #121118;
+      }
+      #${CONFIG.appId} .dh-compact-dot.is-online {
+        background: #3fb950;
+      }
+      #${CONFIG.appId} .dh-compact-dot.is-offline {
+        background: #6e7681;
+      }
+
+      /* Compact Pill Bars & Dashes */
       #${CONFIG.appId} .dh-bar-cell {
         position: relative;
-        height: 24px;
-        border-radius: 5px;
+        height: 20px;
+        border-radius: 4px;
         overflow: hidden;
-        background: rgba(0, 0, 0, 0.42);
-        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.14);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -1282,25 +1690,54 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         pointer-events: none;
       }
       #${CONFIG.appId} .dh-bar-cell.is-hp .dh-bar-fill {
-        background: rgba(218, 54, 51, 0.75);
+        background: #c93b37;
       }
       #${CONFIG.appId} .dh-bar-cell.is-stress .dh-bar-fill {
-        background: rgba(137, 87, 229, 0.75);
+        background: #8957e5;
       }
       #${CONFIG.appId} .dh-bar-cell.is-armor .dh-bar-fill {
-        background: rgba(56, 139, 253, 0.75);
+        background: #2f7ed8;
       }
       #${CONFIG.appId} .dh-bar-cell.is-hope .dh-bar-fill {
-        background: rgba(212, 175, 55, 0.75);
+        background: #b5891b;
+      }
+      #${CONFIG.appId} .dh-bar-cell.is-spotlight .dh-bar-fill {
+        background: #c85a17;
+      }
+      #${CONFIG.appId} .dh-bar-cell.is-active-turn {
+        border-color: #ff8c42;
+        box-shadow: 0 0 6px rgba(232, 114, 44, 0.55);
       }
       #${CONFIG.appId} .dh-bar-text {
         position: relative;
         z-index: 1;
         font-variant-numeric: tabular-nums;
         font-weight: 700;
-        font-size: 0.8rem;
+        font-size: 0.76rem;
         color: #ffffff;
-        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
+      }
+      #${CONFIG.appId} .dh-bar-dash {
+        height: 20px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 0.8rem;
+        opacity: 0.45;
+        user-select: none;
+      }
+      #${CONFIG.appId} .dh-spot-indicator {
+        height: 20px;
+        border-radius: 4px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 0.8rem;
+      }
+      #${CONFIG.appId} .dh-spot-indicator.is-active {
+        background: rgba(232, 114, 44, 0.3);
+        border: 1px solid #e8722c;
+        color: #ff9e5e;
       }
 
       /* Full Card Resources (Pips) */
@@ -1314,7 +1751,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       }
       #${CONFIG.appId} .dh-res-row {
         display: grid;
-        grid-template-columns: 46px 1fr auto;
+        grid-template-columns: 52px 1fr auto;
         align-items: center;
         gap: 6px;
         font-size: 0.8rem;
@@ -1350,6 +1787,10 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       #${CONFIG.appId} .dh-pip.is-hope.is-filled {
         background: #d4af37;
         border-color: #f2cc60;
+      }
+      #${CONFIG.appId} .dh-pip.is-spotlight.is-filled {
+        background: #e8722c;
+        border-color: #ffb380;
       }
       #${CONFIG.appId} .dh-po-num {
         font-variant-numeric: tabular-nums;
@@ -1506,8 +1947,8 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         padding: 2px 6px;
       }
     `;
-        document.head.appendChild(style);
-    }
+    document.head.appendChild(style);
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1515,9 +1956,9 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
 /* -------------------------------------------------------------------------- */
 
 (async () => {
-    const existingApp = foundry.applications.instances.get(CONFIG.appId);
-    if (existingApp) {
-        await existingApp.close({ animate: false });
-    }
-    new DaggerheartPartyOverviewApp().render({ force: true });
+  const existingApp = foundry.applications.instances.get(CONFIG.appId);
+  if (existingApp) {
+    await existingApp.close({ animate: false });
+  }
+  new DaggerheartPartyOverviewApp().render({ force: true });
 })();
