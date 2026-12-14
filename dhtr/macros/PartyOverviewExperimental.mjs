@@ -3,7 +3,7 @@
  * DAGGERHEART PARTY OVERVIEW — FOUNDRY VTT v14 (Foundryborn System v2.13+)
  * ============================================================================
  * - Read-only telemetry of tracked Actors (HP, Stress, Armor, Hope, Loadout, Features, Inventory).
- * - Displays Active Combat Spotlight across both Full and Compact views.
+ * - Displays Active Combat Spotlight highlight AND Spotlight Token bars (e.g., 3/3 -> 0/3) across both views.
  * - Nests Companions directly under their linked PC (showing only Stress in Compact view).
  * - Persists ONLY macro configuration, tracked UUIDs, view mode, and UI collapse state on `game.user` flags.
  * - Drag & Drop World Actors from Sidebar or Tokens from Canvas to add.
@@ -20,7 +20,7 @@ const CONFIG = {
   appId: "dh-party-overview-app",
   windowTitle: "Daggerheart — Party Overview",
   fullWidth: 960,
-  compactWidth: 440,
+  compactWidth: 460,
   defaultHeight: "auto",
 
   // Default User Flag State (overridden once saved to game.user)
@@ -36,7 +36,7 @@ const CONFIG = {
     },
   },
 
-  // Debug Mode: Adds a "</>" button to each PC card/row that dumps Actor & Item schema to Console
+  // Debug Mode: Adds a "</>" button to each PC card/row that dumps Actor, Combatant & Item schema to Console
   debugMode: true,
 
   // Max pips rendered before falling back to a compact progress bar in Full card view
@@ -44,6 +44,7 @@ const CONFIG = {
 
   // Daggerheart Rules & Item Type Config
   baseMaxHope: 6,
+  defaultSpotlightMax: 3,
   loadoutItemTypes: ["domainCard", "feature"],
   inventoryItemTypes: ["weapon", "armor", "consumable", "loot"],
   // Set to true if you also want Ancestry / Community / Subclass cards listed under Features
@@ -204,16 +205,97 @@ function mapEntryItem(item, rollData) {
 }
 
 /**
- * Checks whether an Actor currently holds the active Combat Spotlight.
+ * Finds the matching Combatant for an Actor in the active Combat encounter.
  */
-function checkActorHasSpotlight(actor) {
+function findActorCombatant(actor) {
+  const combat = game.combat;
+  if (!combat) return null;
+  return (
+    combat.combatants.find((c) => c.actor?.uuid === actor.uuid) ||
+    combat.combatants.find((c) => actor.isToken && c.tokenId === actor.parent?.id) ||
+    combat.combatants.find((c) => c.actorId === actor.id) ||
+    null
+  );
+}
+
+/**
+ * Checks whether an Actor currently holds the active Combat Spotlight turn.
+ */
+function checkActorHasSpotlight(actor, combatant) {
   const combat = game.combat;
   if (!combat?.started || !combat.combatant) return false;
-  const activeCombatant = combat.combatant;
-  if (activeCombatant.actorId === actor.id) return true;
-  if (activeCombatant.actor?.uuid === actor.uuid) return true;
-  if (actor.isToken && activeCombatant.tokenId === actor.parent?.id) return true;
+  if (combatant && combat.combatant.id === combatant.id) return true;
+  if (combat.combatant.actor?.uuid === actor.uuid) return true;
+  if (combat.combatant.actorId === actor.id) return true;
   return false;
+}
+
+/**
+ * Extracts Spotlight Token telemetry ({ value, max }) from the Combatant or Actor.
+ * Supports Foundryborn Combatant system fields, Daggerheart module flags, and Actor resources.
+ */
+function extractSpotlightTokens(actor, combatant, rollData) {
+  const normalizePair = (raw, fallbackMax = CONFIG.defaultSpotlightMax) => {
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw === "number" && Number.isFinite(raw)) {
+      return { value: Math.max(0, raw), max: fallbackMax };
+    }
+    if (typeof raw === "object") {
+      const max = Number(raw.max ?? raw.total ?? raw.limit ?? fallbackMax);
+      // Support either remaining (`value`/`current`/`remaining`) or `spent`/`used`
+      if (raw.value !== undefined && raw.value !== null) {
+        return { value: Math.max(0, Number(raw.value)), max: Math.max(0, max) };
+      }
+      if (raw.current !== undefined && raw.current !== null) {
+        return { value: Math.max(0, Number(raw.current)), max: Math.max(0, max) };
+      }
+      if (raw.remaining !== undefined && raw.remaining !== null) {
+        return { value: Math.max(0, Number(raw.remaining)), max: Math.max(0, max) };
+      }
+      if (raw.spent !== undefined && raw.spent !== null) {
+        return { value: Math.max(0, max - Number(raw.spent)), max: Math.max(0, max) };
+      }
+    }
+    return null;
+  };
+
+  if (combatant) {
+    const cSys = combatant.system ?? {};
+    const dhFlags = combatant.flags?.daggerheart ?? combatant.flags?.["daggerheart-unofficial"] ?? {};
+    const combatGlobalMax = Number(
+      game.combat?.system?.spotlightMax ??
+      game.combat?.flags?.daggerheart?.maxSpotlights ??
+      CONFIG.defaultSpotlightMax
+    );
+
+    const candidates = [
+      cSys.spotlight,
+      cSys.spotlightTokens,
+      cSys.actionTokens,
+      cSys.tokens,
+      cSys.resources?.spotlight,
+      dhFlags.spotlight,
+      dhFlags.spotlightTokens,
+      dhFlags.tokens,
+      dhFlags.actionTokens,
+    ];
+
+    for (const cand of candidates) {
+      const parsed = normalizePair(cand, combatGlobalMax);
+      if (parsed && parsed.max > 0) return parsed;
+    }
+  }
+
+  // Fallback: Actor-level spotlight resource if configured
+  const actorSpot =
+    rollData?.resources?.spotlight ??
+    actor.system?.resources?.spotlight ??
+    actor.system?.spotlight ??
+    null;
+  const parsedActor = normalizePair(actorSpot, CONFIG.defaultSpotlightMax);
+  if (parsedActor && parsedActor.max > 0) return parsedActor;
+
+  return null;
 }
 
 /**
@@ -229,6 +311,7 @@ function extractActorTelemetry(actor) {
 
   const rollData = typeof actor.getRollData === "function" ? actor.getRollData() : sys;
   const isCompanion = actor.type === "companion";
+  const combatant = findActorCombatant(actor);
 
   // 1. HP & Stress (value = marked/spent, max = derived total slots)
   const hpSrc = rollData.resources?.hitPoints ?? sys.resources?.hitPoints ?? {};
@@ -281,12 +364,8 @@ function extractActorTelemetry(actor) {
     }
   }
 
-  // 4. Optional Spotlight Resource (e.g., system.resources.spotlight if present on actor)
-  const spotSrc = rollData.resources?.spotlight ?? sys.resources?.spotlight ?? null;
-  const spotlightResource =
-    spotSrc && (spotSrc.max !== undefined || spotSrc.value !== undefined)
-      ? { value: Number(spotSrc.value ?? 0), max: Number(spotSrc.max ?? 0) }
-      : null;
+  // 4. Spotlight Tokens (e.g., 3/3 -> 0/3 during Combat)
+  const spotlightTokens = isCompanion ? null : extractSpotlightTokens(actor, combatant, rollData);
 
   // 5. Evasion & Damage Thresholds
   const evasion = rollData.evasion ?? sys.evasion ?? "—";
@@ -337,6 +416,7 @@ function extractActorTelemetry(actor) {
 
   return {
     actor,
+    combatant,
     uuid: actor.uuid,
     id: actor.id,
     type: actor.type,
@@ -350,8 +430,8 @@ function extractActorTelemetry(actor) {
     stress,
     armor,
     hope,
-    spotlightResource,
-    hasCombatSpotlight: checkActorHasSpotlight(actor),
+    spotlightTokens,
+    hasCombatSpotlight: checkActorHasSpotlight(actor, combatant),
     evasion,
     thresholds: isCompanion ? `${evasion} Eva` : `${major} / ${severe}`,
     loadoutCards,
@@ -497,13 +577,15 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     const onEffectCreate = Hooks.on("createActiveEffect", (effect) => rerenderIfTracked(effect.parent));
     const onEffectDelete = Hooks.on("deleteActiveEffect", (effect) => rerenderIfTracked(effect.parent));
 
-    // Combat & Spotlight Hooks
+    // Combat & Spotlight Token Hooks
     const onCombatStart = Hooks.on("combatStart", rerenderOnCombat);
     const onCombatTurn = Hooks.on("combatTurn", rerenderOnCombat);
     const onCombatRound = Hooks.on("combatRound", rerenderOnCombat);
     const onUpdateCombat = Hooks.on("updateCombat", rerenderOnCombat);
     const onDeleteCombat = Hooks.on("deleteCombat", rerenderOnCombat);
+    const onCreateCombatant = Hooks.on("createCombatant", rerenderOnCombat);
     const onUpdateCombatant = Hooks.on("updateCombatant", rerenderOnCombat);
+    const onDeleteCombatant = Hooks.on("deleteCombatant", rerenderOnCombat);
 
     const onUserUpdate = Hooks.on("updateUser", (user, changes) => {
       if (user.id === game.user.id && foundry.utils.hasProperty(changes, `flags.${CONFIG.flagScope}.${CONFIG.flagKey}`)) {
@@ -531,7 +613,9 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       ["combatRound", onCombatRound],
       ["updateCombat", onUpdateCombat],
       ["deleteCombat", onDeleteCombat],
+      ["createCombatant", onCreateCombatant],
       ["updateCombatant", onUpdateCombatant],
+      ["deleteCombatant", onDeleteCombatant],
       ["updateUser", onUserUpdate],
     ];
   }
@@ -565,10 +649,9 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     }
 
     const groupedMembers = nestCompanionsUnderPCs(visible);
-    const combatActive = Boolean(game.combat?.started);
-    const spotlightActor = combatActive ? game.combat?.combatant?.actor ?? null : null;
-    const hasSpotlightColumn =
-      combatActive || resolved.some((r) => r.spotlightResource !== null);
+    const combatActive = Boolean(game.combat?.started || game.combat?.combatants?.size);
+    const spotlightActor = game.combat?.started ? game.combat?.combatant?.actor ?? null : null;
+    const hasSpotlightColumn = combatActive || resolved.some((r) => r.spotlightTokens !== null);
 
     return {
       cfg,
@@ -587,10 +670,10 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     const { cfg, members, totalCount, visibleCount, combatActive, spotlightActor, hasSpotlightColumn } = context;
     const isCompact = Boolean(cfg.compactMode);
 
-    const combatBannerHTML = combatActive
-      ? `<span class="dh-po-spotlight-pill" title="Active Combat Spotlight">
+    const combatBannerHTML = spotlightActor
+      ? `<span class="dh-po-spotlight-pill" title="Current PC in the Spotlight">
                  <i class="fa-solid fa-sun"></i>
-                 <span>Spotlight: <strong>${escapeHTML(spotlightActor?.name ?? "None")}</strong></span>
+                 <span><strong>${escapeHTML(spotlightActor.name)}</strong></span>
                </span>`
       : "";
 
@@ -700,31 +783,12 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     `;
   }
 
-  _renderCompactSpotlightCell(m, combatActive) {
-    if (m.isCompanion && !m.hasCombatSpotlight && !m.spotlightResource) {
-      return `<div class="dh-bar-dash">—</div>`;
-    }
-    if (m.spotlightResource) {
-      return this._renderProgressBar(
-        m.spotlightResource,
-        "is-spotlight",
-        "Spotlight",
-        m.hasCombatSpotlight ? "is-active-turn" : ""
-      );
-    }
-    if (combatActive) {
-      return m.hasCombatSpotlight
-        ? `<div class="dh-spot-indicator is-active" title="${escapeHTML(m.name)} has the Spotlight"><i class="fa-solid fa-sun"></i></div>`
-        : `<div class="dh-bar-dash" title="Waiting for Spotlight">—</div>`;
-    }
-    return `<div class="dh-bar-dash">—</div>`;
-  }
-
-  _renderCompactRow(m, isDraggable, { isNestedCompanion = false, combatActive = false, hasSpotlightColumn = false } = {}) {
+  _renderCompactRow(m, isDraggable, { isNestedCompanion = false, hasSpotlightColumn = false } = {}) {
+    const spotText = m.spotlightTokens ? ` • Spotlight: ${m.spotlightTokens.value}/${m.spotlightTokens.max}` : "";
     const tooltipLines = [
       `${m.name}${m.isCompanion ? " (Companion)" : ""}`,
       `Status: ${m.isPlayerOnline ? `Online (${m.ownerNames})` : "Offline"}`,
-      `Evasion: ${m.evasion} • Thresh: ${m.thresholds}`,
+      `Evasion: ${m.evasion} • Thresh: ${m.thresholds}${spotText}`,
       m.hasCombatSpotlight ? "★ ACTIVE SPOTLIGHT" : null,
       "Click portrait to open sheet • Right-click to remove",
     ]
@@ -732,7 +796,14 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       .join("\n");
 
     const spotlightColHTML = hasSpotlightColumn
-      ? `<div class="dh-compact-col is-spot">${this._renderCompactSpotlightCell(m, combatActive)}</div>`
+      ? `<div class="dh-compact-col is-spot">
+                 ${this._renderProgressBar(
+        m.spotlightTokens,
+        "is-spotlight",
+        `${m.name} — Spotlight Tokens`,
+        m.hasCombatSpotlight ? "is-active-turn" : ""
+      )}
+               </div>`
       : "";
 
     return `
@@ -768,7 +839,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     `;
   }
 
-  _renderCompactTable(members, cfg, { combatActive, hasSpotlightColumn }) {
+  _renderCompactTable(members, cfg, { hasSpotlightColumn }) {
     const isDraggable = cfg.sortMode === "manual";
     const rows = [];
 
@@ -776,7 +847,6 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       rows.push(
         this._renderCompactRow(m, isDraggable, {
           isNestedCompanion: m.isCompanion,
-          combatActive,
           hasSpotlightColumn,
         })
       );
@@ -784,7 +854,6 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         rows.push(
           this._renderCompactRow(comp, isDraggable, {
             isNestedCompanion: true,
-            combatActive,
             hasSpotlightColumn,
           })
         );
@@ -792,7 +861,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     }
 
     const spotHeader = hasSpotlightColumn
-      ? `<div class="dh-compact-th is-spot" title="Spotlight"><i class="fa-solid fa-sun dh-th-icon is-spot"></i></div>`
+      ? `<div class="dh-compact-th is-spot" title="Spotlight Tokens"><i class="fa-solid fa-sun dh-th-icon is-spot"></i></div>`
       : "";
 
     return `
@@ -942,10 +1011,10 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
             <span class="dh-res-label">Hope</span>
             ${renderPips(m.hope, "is-hope", "Current Hope")}
           </div>
-          ${m.spotlightResource
+          ${m.spotlightTokens
         ? `<div class="dh-res-row">
                        <span class="dh-res-label">Spotlight</span>
-                       ${renderPips(m.spotlightResource, "is-spotlight", "Spotlight")}
+                       ${renderPips(m.spotlightTokens, "is-spotlight", "Spotlight Tokens")}
                      </div>`
         : ""
       }`;
@@ -1272,14 +1341,17 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     const actor = doc instanceof Actor ? doc : doc?.actor;
     if (!actor) return;
 
+    const combatant = findActorCombatant(actor);
+
     console.group(`%c[Daggerheart Party Overview Debug] ${actor.name}`, "color: #d4af37; font-weight: bold;");
     console.log("Normalized Telemetry:", extractActorTelemetry(actor));
     console.log("Derived actor.system:", actor.system);
-    console.log("actor.getRollData():", actor.getRollData());
+    console.log("Combatant (if in combat):", combatant ? { id: combatant.id, system: combatant.system, flags: combatant.flags } : null);
+    console.log("Active Combat:", game.combat ? { id: game.combat.id, system: game.combat.system, flags: game.combat.flags } : null);
     console.log("Items:", actor.items.map((i) => ({ id: i.id, name: i.name, type: i.type, system: i.system })));
     console.groupEnd();
 
-    ui.notifications.info(`Dumped ${actor.name}'s derived & raw schema to DevTools Console (F12).`);
+    ui.notifications.info(`Dumped ${actor.name}'s derived, combatant & raw schema to DevTools Console (F12).`);
   }
 
   /* --------------------------- Scoped Styling ----------------------------- */
@@ -1574,7 +1646,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       }
       #${CONFIG.appId} .dh-compact-table.has-spot-col .dh-compact-thead,
       #${CONFIG.appId} .dh-compact-table.has-spot-col .dh-compact-row {
-        grid-template-columns: 44px repeat(4, minmax(52px, 1fr)) 54px;
+        grid-template-columns: 44px repeat(4, minmax(52px, 1fr)) 64px;
       }
       #${CONFIG.appId} .dh-compact-thead {
         background: rgba(255, 255, 255, 0.04);
@@ -1586,6 +1658,11 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         display: flex;
         align-items: center;
         justify-content: center;
+      }
+      #${CONFIG.appId} .dh-compact-th.is-spot,
+      #${CONFIG.appId} .dh-compact-col.is-spot {
+        border-left: 1px solid rgba(255, 255, 255, 0.14);
+        padding-left: 8px;
       }
       #${CONFIG.appId} .dh-th-icon {
         font-size: 0.85rem;
@@ -1607,8 +1684,8 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         background: rgba(255, 255, 255, 0.05);
       }
       #${CONFIG.appId} .dh-compact-row.has-spotlight {
-        background: rgba(232, 114, 44, 0.16);
-        box-shadow: inset 2px 0 0 #e8722c;
+        background: rgba(232, 114, 44, 0.18);
+        box-shadow: inset 3px 0 0 #e8722c;
       }
       #${CONFIG.appId} .dh-compact-col.is-avatar {
         display: flex;
@@ -1725,19 +1802,6 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
         font-size: 0.8rem;
         opacity: 0.45;
         user-select: none;
-      }
-      #${CONFIG.appId} .dh-spot-indicator {
-        height: 20px;
-        border-radius: 4px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 0.8rem;
-      }
-      #${CONFIG.appId} .dh-spot-indicator.is-active {
-        background: rgba(232, 114, 44, 0.3);
-        border: 1px solid #e8722c;
-        color: #ff9e5e;
       }
 
       /* Full Card Resources (Pips) */
