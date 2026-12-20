@@ -288,8 +288,6 @@ Hooks.on('renderChatMessageHTML', (message, html) => {
     if (!sys?.hasDamage && !sys?.hasHealing) return;
     if (!sys?.damage?.main) return;
     if (typeof message.onApplyDamage !== 'function') return;
-
-    // Avoid duplicate injection on re-renders
     if (html.querySelector('.dh-damage-multipliers')) return;
 
     const isHealing = Boolean(sys.hasHealing && !sys.hasDamage);
@@ -324,7 +322,6 @@ Hooks.on('renderChatMessageHTML', (message, html) => {
             const scaledTotal = Math.max(0, Math.floor(originalTotal * value));
 
             try {
-                // Temporarily swap only the total in memory (zero DB writes)
                 if (isString) {
                     rollObj.total = scaledTotal;
                     message.system.damage.main = JSON.stringify(rollObj);
@@ -334,10 +331,8 @@ Hooks.on('renderChatMessageHTML', (message, html) => {
                     dmgMain.total = scaledTotal;
                 }
 
-                // Call Daggerheart's native handler (armor popup, GM card, undo)
                 await message.onApplyDamage(event);
             } finally {
-                // Restore original value immediately so the chat card stays untouched
                 if (isString) {
                     message.system.damage.main = originalMain;
                 } else if (typeof dmgMain._total === 'number') {
@@ -351,7 +346,6 @@ Hooks.on('renderChatMessageHTML', (message, html) => {
         container.appendChild(btn);
     }
 
-    // Place right after the native apply button if found, else at card bottom
     const existingApplyBtn = html.querySelector('[data-action="applyDamage"], .apply-damage, footer');
     if (existingApplyBtn?.parentElement) {
         existingApplyBtn.parentElement.insertBefore(container, existingApplyBtn.nextSibling);
