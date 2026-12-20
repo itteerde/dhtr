@@ -287,6 +287,7 @@ Hooks.on('renderChatMessageHTML', (message, html) => {
     const sys = message.system;
     if (!sys?.hasDamage && !sys?.hasHealing) return;
     if (!sys?.damage?.main) return;
+    if (typeof message.onApplyDamage !== 'function') return;
 
     // Avoid duplicate injection on re-renders
     if (html.querySelector('.dh-damage-multipliers')) return;
@@ -302,58 +303,55 @@ Hooks.on('renderChatMessageHTML', (message, html) => {
         btn.type = 'button';
         btn.textContent = label;
         btn.title = isHealing
-            ? `Apply ${label} healing to targets/selected`
-            : `Apply ${label} damage to targets/selected`;
+            ? `Apply ${label} healing`
+            : `Apply ${label} damage`;
         btn.style.cssText = 'flex:1; padding:2px 6px; font-size:0.85em;';
 
         btn.addEventListener('click', async event => {
             event.preventDefault();
             event.stopPropagation();
 
-            const targets = getTargetActors();
-            if (!targets.length) {
-                ui.notifications.warn('Select or target at least one token first.');
-                return;
-            }
+            const dmgMain = message.system.damage.main;
+            const isString = typeof dmgMain === 'string';
+            const rollObj = isString
+                ? JSON.parse(dmgMain)
+                : (typeof dmgMain.toJSON === 'function'
+                    ? dmgMain.toJSON()
+                    : foundry.utils.deepClone(dmgMain));
 
-            const rollObj = parseDamageRoll(sys.damage.main);
-            if (!rollObj || typeof rollObj.total !== 'number') {
-                console.warn('Could not parse system.damage.main:', sys.damage.main);
-                return;
-            }
+            const originalMain = message.system.damage.main;
+            const originalTotal = rollObj.total;
+            const scaledTotal = Math.max(0, Math.floor(originalTotal * value));
 
-            const scaledTotal = Math.max(0, Math.floor(rollObj.total * value));
-            const damageTypes = rollObj.options?.damageTypes ?? [];
-
-            for (const actor of targets) {
-                if (isHealing && typeof actor.takeHealing === 'function') {
-                    await actor.takeHealing(scaledTotal);
-                } else if (typeof actor.takeDamage === 'function') {
-                    // Pass the scaled total and original damage types/options
-                    await actor.takeDamage(
-                        {
-                            ...rollObj,
-                            total: scaledTotal,
-                            options: {
-                                ...rollObj.options,
-                                damageTypes
-                            }
-                        },
-                        sys.source ?? {}
-                    );
+            try {
+                // Temporarily swap only the total in memory (zero DB writes)
+                if (isString) {
+                    rollObj.total = scaledTotal;
+                    message.system.damage.main = JSON.stringify(rollObj);
+                } else if (typeof dmgMain._total === 'number') {
+                    dmgMain._total = scaledTotal;
                 } else {
-                    ui.notifications.warn(`Actor "${actor.name}" does not support direct damage/healing.`);
+                    dmgMain.total = scaledTotal;
+                }
+
+                // Call Daggerheart's native handler (armor popup, GM card, undo)
+                await message.onApplyDamage(event);
+            } finally {
+                // Restore original value immediately so the chat card stays untouched
+                if (isString) {
+                    message.system.damage.main = originalMain;
+                } else if (typeof dmgMain._total === 'number') {
+                    dmgMain._total = originalTotal;
+                } else {
+                    dmgMain.total = originalTotal;
                 }
             }
-
-            ui.notifications.info(
-                `Applied ${scaledTotal} (${label} of ${rollObj.total}) ${isHealing ? 'healing' : 'damage'} to ${targets.length} target(s).`
-            );
         });
 
         container.appendChild(btn);
     }
 
+    // Place right after the native apply button if found, else at card bottom
     const existingApplyBtn = html.querySelector('[data-action="applyDamage"], .apply-damage, footer');
     if (existingApplyBtn?.parentElement) {
         existingApplyBtn.parentElement.insertBefore(container, existingApplyBtn.nextSibling);
@@ -361,29 +359,6 @@ Hooks.on('renderChatMessageHTML', (message, html) => {
         html.querySelector('.message-content')?.appendChild(container);
     }
 });
-
-function parseDamageRoll(mainField) {
-    if (typeof mainField === 'string') {
-        try {
-            return JSON.parse(mainField);
-        } catch (err) {
-            console.error('Failed to parse DamageRoll JSON:', err);
-            return null;
-        }
-    }
-    return mainField && typeof mainField === 'object' ? foundry.utils.deepClone(mainField) : null;
-}
-
-function getTargetActors() {
-    const targeted = Array.from(game.user.targets)
-        .map(t => t.actor)
-        .filter(Boolean);
-    if (targeted.length) return targeted;
-
-    return canvas.tokens.controlled
-        .map(t => t.actor)
-        .filter(Boolean);
-}
 
 
 console.log(`Tablerules has been loaded (${performance.now() - start_time}ms).`);
