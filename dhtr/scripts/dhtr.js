@@ -276,4 +276,114 @@ Hooks.on("ready", function () {
     //CONFIG.statusEffects.push({ icon: 'modules/dhtr/icons/statuses/Blood_Puddle_A1_1x1.png', id: 'gore', label: 'gore' });
 });
 
+const MULTIPLIERS = [
+    { label: '¼', value: 0.25 },
+    { label: '½', value: 0.5 },
+    { label: '×2', value: 2 },
+    { label: '×4', value: 4 }
+];
+
+Hooks.on('renderChatMessageHTML', (message, html) => {
+    const sys = message.system;
+    if (!sys?.hasDamage && !sys?.hasHealing) return;
+    if (!sys?.damage?.main) return;
+
+    // Avoid duplicate injection on re-renders
+    if (html.querySelector('.dh-damage-multipliers')) return;
+
+    const isHealing = Boolean(sys.hasHealing && !sys.hasDamage);
+
+    const container = document.createElement('div');
+    container.className = 'dh-damage-multipliers';
+    container.style.cssText = 'display:flex; gap:4px; margin-top:6px;';
+
+    for (const { label, value } of MULTIPLIERS) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = label;
+        btn.title = isHealing
+            ? `Apply ${label} healing to targets/selected`
+            : `Apply ${label} damage to targets/selected`;
+        btn.style.cssText = 'flex:1; padding:2px 6px; font-size:0.85em;';
+
+        btn.addEventListener('click', async event => {
+            event.preventDefault();
+            event.stopPropagation();
+
+            const targets = getTargetActors();
+            if (!targets.length) {
+                ui.notifications.warn('Select or target at least one token first.');
+                return;
+            }
+
+            const rollObj = parseDamageRoll(sys.damage.main);
+            if (!rollObj || typeof rollObj.total !== 'number') {
+                console.warn('Could not parse system.damage.main:', sys.damage.main);
+                return;
+            }
+
+            const scaledTotal = Math.max(0, Math.floor(rollObj.total * value));
+            const damageTypes = rollObj.options?.damageTypes ?? [];
+
+            for (const actor of targets) {
+                if (isHealing && typeof actor.takeHealing === 'function') {
+                    await actor.takeHealing(scaledTotal);
+                } else if (typeof actor.takeDamage === 'function') {
+                    // Pass the scaled total and original damage types/options
+                    await actor.takeDamage(
+                        {
+                            ...rollObj,
+                            total: scaledTotal,
+                            options: {
+                                ...rollObj.options,
+                                damageTypes
+                            }
+                        },
+                        sys.source ?? {}
+                    );
+                } else {
+                    ui.notifications.warn(`Actor "${actor.name}" does not support direct damage/healing.`);
+                }
+            }
+
+            ui.notifications.info(
+                `Applied ${scaledTotal} (${label} of ${rollObj.total}) ${isHealing ? 'healing' : 'damage'} to ${targets.length} target(s).`
+            );
+        });
+
+        container.appendChild(btn);
+    }
+
+    const existingApplyBtn = html.querySelector('[data-action="applyDamage"], .apply-damage, footer');
+    if (existingApplyBtn?.parentElement) {
+        existingApplyBtn.parentElement.insertBefore(container, existingApplyBtn.nextSibling);
+    } else {
+        html.querySelector('.message-content')?.appendChild(container);
+    }
+});
+
+function parseDamageRoll(mainField) {
+    if (typeof mainField === 'string') {
+        try {
+            return JSON.parse(mainField);
+        } catch (err) {
+            console.error('Failed to parse DamageRoll JSON:', err);
+            return null;
+        }
+    }
+    return mainField && typeof mainField === 'object' ? foundry.utils.deepClone(mainField) : null;
+}
+
+function getTargetActors() {
+    const targeted = Array.from(game.user.targets)
+        .map(t => t.actor)
+        .filter(Boolean);
+    if (targeted.length) return targeted;
+
+    return canvas.tokens.controlled
+        .map(t => t.actor)
+        .filter(Boolean);
+}
+
+
 console.log(`Tablerules has been loaded (${performance.now() - start_time}ms).`);
