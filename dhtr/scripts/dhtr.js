@@ -284,6 +284,7 @@ const MULTIPLIERS = [
 ];
 
 Hooks.on('renderChatMessageHTML', (message, html) => {
+    if (!game.user.isGM) return;
     const sys = message.system;
     if (!sys?.hasDamage && !sys?.hasHealing) return;
     if (!sys?.damage?.main) return;
