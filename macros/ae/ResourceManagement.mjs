@@ -928,9 +928,6 @@ class DHInventoryObserverApp extends ApplicationV2 {
     }
 
     _onFirstRender(_context, _options) {
-        // Bind DragDrop once on the persistent outer ApplicationV2 element
-        this._dragDrop.bind(this.element);
-
         // Subscribe to live Actor and Item updates so counts stay accurate in real time
         const onActorChange = (actor) => {
             const { actorIds } = getPersistedState();
@@ -953,6 +950,7 @@ class DHInventoryObserverApp extends ApplicationV2 {
     }
 
     _onRender(_context, _options) {
+        this._dragDrop.bind(this.element);
         const dropZone = this.element.querySelector(".dh-drop-zone");
         if (dropZone) {
             dropZone.addEventListener("dragenter", () => dropZone.classList.add("drag-hover"));
