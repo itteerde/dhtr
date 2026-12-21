@@ -49,6 +49,9 @@ const CONFIG = {
   inventoryItemTypes: ["weapon", "armor", "consumable", "loot"],
   // Set to true if you also want Ancestry / Community / Subclass cards listed under Features
   includeHeritageCards: false,
+
+  //reporting decisions
+  countCompanions: false, // if false the number of actors displayed (that is filtered by being offline if online is selected) is not counting companions (top right corner dipayed/total added to dialog)
 };
 
 /* -------------------------------------------------------------------------- */
@@ -641,7 +644,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       }
     }
 
-    const totalCount = resolved.length;
+    const totalCount = CONFIG.countCompanions ? resolved.length : resolved.filter(e => !e.isCompanion).length;
     let visible = cfg.onlineOnly ? resolved.filter((r) => r.isPlayerOnline) : resolved;
 
     if (cfg.sortMode === "alpha") {
@@ -657,7 +660,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       cfg,
       members: groupedMembers,
       totalCount,
-      visibleCount: visible.length,
+      visibleCount: CONFIG.countCompanions ? visible.length : visible.filter(e => !e.isCompanion).length,
       combatActive,
       spotlightActor,
       hasSpotlightColumn,
