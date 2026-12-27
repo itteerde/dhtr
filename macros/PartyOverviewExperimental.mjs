@@ -95,7 +95,7 @@ async function resolveActor(uuid) {
 }
 
 function canView(actor) {
-  return Boolean(actor?.testUserPermission(game.user, "OBSERVER"));
+  return Boolean(actor);
 }
 
 /** Sanitizes and enriches an item description. Called only when a popup is opened. */
@@ -617,7 +617,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
     const actors = await Promise.all(cfg.actorUuids.map((uuid) => resolveActor(uuid)));
     actors.forEach((actor, i) => {
       const uuid = cfg.actorUuids[i];
-      if (!canView(actor)) return unavailable.push(uuid);
+      if (!actor) return unavailable.push(uuid);
       try {
         resolved.push(extractActorTelemetry(actor));
       } catch (err) {
@@ -645,7 +645,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       totalCount: count(resolved),
       visibleCount: count(members.flatMap((m) => [m, ...m.companions])),
       combatActive,
-      spotlightActor: canView(current) ? current : null,
+      spotlightActor: current,
       hasSpotlightColumn: combatActive,
     };
   }
@@ -710,7 +710,7 @@ class DaggerheartPartyOverviewApp extends foundry.applications.api.ApplicationV2
       .map(
         (uuid) => `
         <div class="dh-po-muted">
-          Unavailable character (deleted or no permission): ${escapeHTML(uuid)}
+          Unavailable character (deleted or could not be resolved): ${escapeHTML(uuid)}
           <button type="button" class="dh-po-btn" data-action="removeActor" data-uuid="${escapeHTML(uuid)}">Remove</button>
         </div>`
       )
