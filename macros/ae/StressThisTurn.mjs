@@ -6,6 +6,7 @@
  *  - Displays the actor's thumbnail and name, current Stress (fraction + bar),
  *    and the Stress delta since "mark!" was last pressed.
  *  - Stores the baseline Stress value in actor flag: world.StressTakenThisTurn.
+ *  - Includes a button to post the current Stress & Delta summary to chat.
  *  - Running the macro again while the dialog is open brings it to the front.
  *
  * img: 'icons/magic/lightning/bolt-strike-purple.webp'
@@ -61,26 +62,38 @@ const ACTOR_NAME = "";               // Optional fallback if ACTOR_ID is blank
         return { val: 0, max: 0, text: "—", pct: 0 };
     };
 
-    const renderBody = (actor) => {
-        const stress = getStress(actor);
+    const getDeltaInfo = (actor, stress) => {
         const markedBase = actor.getFlag("world", "StressTakenThisTurn");
         const hasMark = typeof markedBase === "number" && !Number.isNaN(markedBase);
         const delta = hasMark ? stress.val - markedBase : 0;
 
-        const deltaText = !hasMark
+        const text = !hasMark
             ? "—"
             : delta > 0
                 ? `+${delta}`
                 : `${delta}`;
 
-        const deltaColor = !hasMark || delta === 0
+        const color = !hasMark || delta === 0
             ? "rgba(255,255,255,0.65)"
             : delta > 0
                 ? "#e74c3c"
                 : "#2ecc71";
 
-        const deltaTitle = hasMark
-            ? `Stress change since last mark! (baseline: ${markedBase})`
+        const chatColor = !hasMark || delta === 0
+            ? "inherit"
+            : delta > 0
+                ? "#c0392b"
+                : "#27ae60";
+
+        return { markedBase, hasMark, delta, text, color, chatColor };
+    };
+
+    const renderBody = (actor) => {
+        const stress = getStress(actor);
+        const deltaInfo = getDeltaInfo(actor, stress);
+
+        const deltaTitle = deltaInfo.hasMark
+            ? `Stress change since last mark! (baseline: ${deltaInfo.markedBase})`
             : `Not marked yet — press "mark!" to set the current Stress (${stress.val}) as baseline`;
 
         return `
@@ -105,18 +118,45 @@ const ACTOR_NAME = "";               // Optional fallback if ACTOR_ID is blank
                 <div style="font-size:0.72em;opacity:0.7;margin-bottom:2px;text-align:center;text-transform:uppercase;letter-spacing:0.04em;">
                   Delta
                 </div>
-                <div style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.16);border-radius:3px;height:22px;line-height:20px;text-align:center;font-weight:bold;color:${deltaColor};">
-                  ${deltaText}
+                <div style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.16);border-radius:3px;height:22px;line-height:20px;text-align:center;font-weight:bold;color:${deltaInfo.color};">
+                  ${deltaInfo.text}
                 </div>
               </div>
             </div>
           </div>
         </div>
-        <div style="display:flex;justify-content:center;padding-top:2px;">
-          <button type="button" id="dh-mark-stress" style="width:100%;height:26px;min-height:26px;line-height:1;font-size:0.88em;font-weight:bold;cursor:pointer;">
+        <div style="display:flex;gap:6px;padding-top:2px;">
+          <button type="button" id="dh-mark-stress" style="flex:1;height:26px;min-height:26px;line-height:1;font-size:0.88em;font-weight:bold;cursor:pointer;">
             <i class="fa-solid fa-bookmark"></i> mark!
           </button>
+          <button type="button" id="dh-post-stress" style="flex:1;height:26px;min-height:26px;line-height:1;font-size:0.88em;font-weight:bold;cursor:pointer;" title="Post current Stress & Delta to chat">
+            <i class="fa-solid fa-comment"></i> Post
+          </button>
         </div>`;
+    };
+
+    const postToChat = async (actor) => {
+        const stress = getStress(actor);
+        const deltaInfo = getDeltaInfo(actor, stress);
+
+        const deltaLine = deltaInfo.hasMark
+            ? `<div><strong>Delta:</strong> <span style="color:${deltaInfo.chatColor};font-weight:bold;">${deltaInfo.text}</span> <span style="opacity:0.75;font-size:0.9em;">(since ${deltaInfo.markedBase})</span></div>`
+            : `<div><strong>Delta:</strong> <span style="opacity:0.75;">— (not marked yet)</span></div>`;
+
+        const content = `
+        <div style="display:flex;align-items:center;gap:8px;">
+          <img src="${esc(actor.img || "icons/svg/mystery-man.svg")}" alt="${esc(actor.name)}" width="36" height="36"
+               style="width:36px;height:36px;object-fit:cover;border-radius:4px;border:1px solid rgba(0,0,0,0.25);flex-shrink:0;" />
+          <div style="line-height:1.35;">
+            <div><i class="fa-solid fa-bolt" style="color:#8e44ad;"></i> <strong>Stress:</strong> ${stress.text}</div>
+            ${deltaLine}
+          </div>
+        </div>`;
+
+        await ChatMessage.create({
+            speaker: ChatMessage.getSpeaker({ actor }),
+            content
+        });
     };
 
     lastHtml = renderBody(targetActor);
@@ -129,6 +169,22 @@ const ACTOR_NAME = "";               // Optional fallback if ACTOR_ID is blank
         buttons: [{ action: "close", label: "Close", icon: "fa-solid fa-xmark", default: true }]
     });
 
+    const bindButtons = () => {
+        dialog.element?.querySelector("#dh-mark-stress")?.addEventListener("click", async () => {
+            const actor = game.actors.get(targetActor.id);
+            if (!actor) return;
+            const currentVal = getStress(actor).val;
+            await actor.setFlag("world", "StressTakenThisTurn", currentVal);
+            refresh(true);
+        });
+
+        dialog.element?.querySelector("#dh-post-stress")?.addEventListener("click", async () => {
+            const actor = game.actors.get(targetActor.id);
+            if (!actor) return;
+            await postToChat(actor);
+        });
+    };
+
     const refresh = (force = false) => {
         const actor = game.actors.get(targetActor.id);
         const wrap = dialog.element?.querySelector("#dh-stress-wrap");
@@ -139,18 +195,8 @@ const ACTOR_NAME = "";               // Optional fallback if ACTOR_ID is blank
 
         lastHtml = html;
         wrap.innerHTML = html;
-        bindMarkButton();
+        bindButtons();
         dialog.setPosition({ width: "auto", height: "auto" });
-    };
-
-    const bindMarkButton = () => {
-        dialog.element?.querySelector("#dh-mark-stress")?.addEventListener("click", async () => {
-            const actor = game.actors.get(targetActor.id);
-            if (!actor) return;
-            const currentVal = getStress(actor).val;
-            await actor.setFlag("world", "StressTakenThisTurn", currentVal);
-            refresh(true);
-        });
     };
 
     // Live updates whenever this specific actor's Stress or flags change
@@ -168,7 +214,7 @@ const ACTOR_NAME = "";               // Optional fallback if ACTOR_ID is blank
     });
 
     dialog.addEventListener("render", () => {
-        bindMarkButton();
+        bindButtons();
     });
 
     await dialog.render({ force: true });
